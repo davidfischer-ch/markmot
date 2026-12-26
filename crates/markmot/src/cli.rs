@@ -5,19 +5,19 @@
 //! disk meanwhile. 2: a file or a folder cannot be read or written, a setting or an argument is
 //! wrong, or the command stopped on a panic.
 
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-mod attributes;
-mod config;
-mod fmt;
-mod pages;
-mod replace;
-
 use std::ffi::OsString;
 use std::panic::{self, AssertUnwindSafe};
 
 use clap::{Parser, Subcommand};
 
 use crate::refusal::panic_message;
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+mod attributes;
+mod config;
+mod fmt;
+mod pages;
+mod replace;
 
 /// The exit code of a run that did what it was asked.
 const SUCCESS: u8 = 0;

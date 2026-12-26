@@ -7,6 +7,7 @@
 //! blocks then stay where they are, but for those `place` fills at the column Python-Markdown nests
 //! them at. Where the bullet set would join two lists, the list keeps its own markers.
 
+use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::iter;
 use std::sync::LazyLock;
@@ -16,12 +17,13 @@ use regex::Regex;
 use crate::blocks::{
     LIST_ITEM, Options, breaks_after_text, closes_fence, fence_end, format_quote, html_block_tag,
     indentation, interrupts_paragraph, introduces_list, is_blank, is_container_line,
-    is_description, is_plain_paragraph, is_verbatim_paragraph, leading_spaces, leaves_spaced,
-    opening_fence, opens_admonition, opens_list, paragraph,
+    is_description, is_lone_tag, is_plain_paragraph, is_verbatim_paragraph, leading_spaces,
+    leaves_spaced, opening_fence, opens_admonition, opens_list, paragraph,
 };
 use crate::jinja::is_continued;
+use crate::outgrows;
 use crate::settings::{Bullet, LineWidth};
-use crate::{outgrows, verify};
+use crate::verify::Page;
 
 /// A task list checkbox opening an item's text, as `pymdownx.tasklist` reads one, and the spaces
 /// after it.
@@ -106,9 +108,27 @@ impl Item<'_> {
         })
     }
 
+    /// Return whether a tag alone on its line, short of the item's text, stands under a line of a
+    /// paragraph of the item: it is more of that paragraph to CommonMark, and ends the item to
+    /// GitHub and to GitLab.
+    fn ends_on_a_tag(&self) -> bool {
+        let ends = |lines: &[&str]| {
+            lines
+                .iter()
+                .skip(1)
+                .any(|line| indentation(line) < self.content && is_lone_tag(line))
+        };
+        ends(&self.text)
+            || self
+                .nested
+                .iter()
+                .any(|block| opening_fence(block.lines[0]).is_none() && ends(&block.lines))
+    }
+
     /// Return whether a line of the item belongs to a container written in `:::` or `///`, or a
-    /// block of it leaves an element open that keeps its spaces, or its text opens on a block with
-    /// content of its own: the blocks after it are its content, whichever way they read alone.
+    /// block of it leaves an element open that keeps its spaces, or a tag alone ends it for some
+    /// renderers, or its text opens on a block with content of its own: the blocks after it are its
+    /// content, whichever way they read alone.
     fn runs_over_blocks(&self) -> bool {
         let runs_over = |lines: &[&str]| {
             lines
@@ -118,6 +138,7 @@ impl Item<'_> {
         };
         self.opens_on_block()
             || runs_over(&self.text)
+            || self.ends_on_a_tag()
             || self
                 .nested
                 .iter()
@@ -443,6 +464,7 @@ fn is_set_by_tabs(lines: &[&str]) -> bool {
 }
 
 /// Where `format` writes each item and block.
+#[derive(PartialEq, Eq)]
 struct Layout {
     /// Each item's indentation.
     indents: Vec<usize>,
@@ -616,28 +638,30 @@ pub(crate) fn format(lines: &[&str], width: LineWidth, options: Options) -> Vec<
         return as_written();
     }
     let original = lines.join("\n") + "\n";
+    let read = |text: String| Page::of(text, None, options.containers);
+    let before = LazyCell::new(|| read(original.clone()));
     let reads_the_same = |output: &[String]| {
         let text = output.join("\n") + "\n";
-        text == original
-            || !outgrows(text.len(), original.len())
-                && verify::compare(&original, &text, None, options.containers).is_ok()
+        text == original || !outgrows(text.len(), original.len()) && before.reads_as(&read(text))
     };
     let nested = Layout::nested(&items);
     let kept = Layout::kept(&items);
     let tight = tightened(&items);
     let loose = vec![false; items.len()];
     let set = options.settings.bullet;
-    let layouts = [
+    let mut layouts = vec![
         (nested.as_ref(), &tight),
         (Some(&kept), &tight),
         (nested.as_ref(), &loose),
         (Some(&kept), &loose),
     ];
-    let bullets: &[Option<Bullet>] = if items.iter().all(|item| !item.takes_bullet(set)) {
-        &[None]
-    } else {
-        &[Some(set), None]
-    };
+    // Two that are the same are checked once.
+    if tight == loose {
+        layouts.truncate(2);
+    }
+    layouts.dedup();
+    let own = items.iter().all(|item| !item.takes_bullet(set)) || holds_two_lists(&items);
+    let bullets: &[Option<Bullet>] = if own { &[None] } else { &[Some(set), None] };
     let moves_a_tag = |layout: &Layout| {
         items.iter().zip(&layout.blocks).any(|(item, shifts)| {
             item.nested.iter().zip(shifts).any(|(block, &(shift, _))| {
@@ -647,7 +671,7 @@ pub(crate) fn format(lines: &[&str], width: LineWidth, options: Options) -> Vec<
     };
     let mut quotes = Quotes::new();
     for &bullet in bullets {
-        for (layout, drop_blanks) in layouts {
+        for &(layout, drop_blanks) in &layouts {
             let Some(layout) = layout.filter(|layout| !moves_a_tag(layout)) else {
                 continue;
             };
@@ -663,6 +687,25 @@ pub(crate) fn format(lines: &[&str], width: LineWidth, options: Options) -> Vec<
         }
     }
     as_written()
+}
+
+/// Return whether two of `items` on lines that touch, or with blank lines alone between them, open
+/// on two bullets at one indentation: they are two lists to CommonMark, which one bullet would
+/// join.
+fn holds_two_lists(items: &[Item]) -> bool {
+    items.windows(2).any(|pair| {
+        let [above, item] = pair else {
+            return false;
+        };
+        let unordered = |item: &Item| matches!(item.marker.as_str(), "*" | "-" | "+");
+        unordered(above)
+            && unordered(item)
+            && above.marker != item.marker
+            && (above.parent, above.indent) == (item.parent, item.indent)
+            && above.nested.is_empty()
+            && !above.text.is_empty()
+            && !item.text.is_empty()
+    })
 }
 
 /// Return the lines of `items` written as `variant`, their prose filled to `width`, the quotes they

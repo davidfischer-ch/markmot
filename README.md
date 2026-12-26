@@ -2,8 +2,8 @@
 
 A Markdown formatter with one promise: a file renders the same before and after, on GitHub, on
 GitLab and in plain CommonMark, and it is laid out the way MkDocs reads it too. A block whose render
-would change is kept as written with the ones beside it. A page that would change even then is left
-untouched, and the warning names the line and the renderer.
+would change is kept as written with the ones beside it, and a warning names it. A page that would
+change even then is left untouched, and the warning names the line and the renderer.
 
 Two differences are let through:
 
@@ -85,6 +85,13 @@ markmot fmt - < page.md       # read the standard input, write the standard outp
 
 A path that cannot be read is reported, and the other pages are formatted all the same.
 
+A block kept as written because its render would change is named on the standard error, once for
+each page, at each run and under `--check` too. The exit code stays that of the page:
+
+```text
+markmot: docs/a.md:12: 2 blocks left as written: formatting them would change the render
+```
+
 A folder gives its `.md` and `.markdown` pages. Links are not followed, `.gitignore` is not read,
 and `.git`, `.github`, `.gitlab`, `.venv`, `venv`, `node_modules` and `target` are not entered, but
 when one of them is the folder named.
@@ -128,7 +135,7 @@ The pages it governs are left as written, the others are formatted, and the comm
 An unknown key, a value of another shape than the key takes, a dangling link, and a file outside the
 repository, reached through a link or `INHERIT`, are errors.
 
-The page [The style](docs/style.md) lists what is written for each block.
+The page [The style] lists what is written for each block.
 
 
 ## The library
@@ -145,6 +152,8 @@ match format(page, &Settings::default(), &Flavor::default()) {
 
 It reads no file, and returns a panic as a refusal, unless built with `panic = "abort"`.
 A page that would be over ten times as long once formatted, and 64 kB more, is a refusal as well.
+`format_page` returns the text with the lines of each block kept as written, which the command
+names.
 
 A `Settings` is built from its default and a `Flavor` from the text of a `mkdocs.yml`, or from
 `Flavor::plain()` and the extensions a page may use.
@@ -155,6 +164,77 @@ A program that formats text alone leaves it out, with the crates it needs:
 ```toml
 [dependencies]
 markmot = { version = "0.1.0", default-features = false }
+```
+
+
+## Python
+
+`markmot.format` formats a text in the process, for a site that lays out the pages its users write.
+No command is started and no file is read or written. It installs from a clone of the repository,
+with Python 3.14 or later and Rust 1.97 or later:
+
+```sh
+pip install .
+```
+
+The package brings the command `markmot` as well.
+
+```python
+import markmot
+
+
+def formatted(text: str) -> str:
+    """Return the text to save: formatted, or as typed when markmot refuses it."""
+    try:
+        return markmot.format(text)
+    except markmot.RefusedError as refusal:
+        print(f'line {refusal.line}: {refusal}')
+        return text
+```
+
+| Argument                     | Takes                                       | Default |
+|------------------------------|---------------------------------------------|---------|
+| `line_width`                 | A number from 20 up, `None`: lines as typed | `100`   |
+| `bullet`                     | `'*'`, `'-'`                                | `'*'`   |
+| `blank_lines_before_heading` | `1`, `2`                                    | `2`     |
+| `mkdocs`                     | The text of a `mkdocs.yml`                  | `None`  |
+
+* The arguments are given by name. No `markmot.toml` is read.
+* `RefusedError` is a `ValueError`. Its `line` is counted from 1, `None` when it is not known.
+  A text holding a surrogate alone is refused too, and so is one that makes the formatter panic: the
+  message of the panic is printed on the standard error as well.
+* A setting that is wrong, a `mkdocs.yml` among them, raises a plain `ValueError`.
+* The GIL is released while a text is formatted: the other threads of the process run.
+* Isolated subinterpreters (`concurrent.interpreters`, `InterpreterPoolExecutor`) are not supported:
+  the import raises an `ImportError` there. Threads and processes are.
+
+| Text   | Typed by hand | Already formatted |
+|--------|---------------|-------------------|
+| 2 kB   | 0.3 ms        | 0.07 ms           |
+| 100 kB | 15 ms         | 3 ms              |
+| 1 MB   | 115 ms        | 20 ms             |
+
+Each figure is the median time of a call of `markmot.format` with its defaults, over 2000, 100 and
+15 calls, on one core of an Intel Core i9-13900HX. The text is this page and `docs/style.md` without
+their braces, repeated to the size. Typed by hand, its lists open on `-`, which is written `*`.
+
+No text is refused for its size: a site sets the largest it accepts, and checks it before the call.
+1 MB is a fair bound. On that processor, the slowest of twenty-one texts of that size, most of them
+written to be slow, took 2.4 s and the largest took 460 MB of memory. The work has a bound: a text
+the formatter and the check would read over 32 times is refused. The text returned is at most ten
+times as long as the one given, and 64 kB more: a longer one is refused.
+
+One wheel serves Python 3.14 and every later one, the free-threaded builds aside.
+Build it for Linux with glibc 2.17 or later, then test it and the source distribution, each in an
+environment of its own, with [maturin](https://www.maturin.rs/) and
+[uv](https://docs.astral.sh/uv/). The flag keeps the path of your home folder, where Rust is
+installed, out of the wheel:
+
+```sh
+pip install "maturin[zig]"
+export RUSTFLAGS="--remap-path-prefix=${HOME}="
+maturin build --zig --compatibility manylinux_2_17
+sh scripts/test_wheel.sh target/wheels/markmot-*.whl
 ```
 
 
@@ -195,4 +275,22 @@ the Jinja of mkdocs-macros.
 
 ## Licence
 
-[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you choose.
+[MIT] or [Apache 2.0], as you choose.
+
+The command and the Python package are linked with crates under licences of their own, which ask for
+their text beside a compiled copy: `LICENSE-THIRD-PARTY.txt` holds them, and the package brings it.
+It is written from `Cargo.lock` with [cargo-about](https://github.com/EmbarkStudios/cargo-about),
+whose release continuous integration installs to run the check:
+
+```sh
+cargo install --locked --features cli --version 0.9.3 cargo-about
+cargo fetch --locked
+python scripts/licences.py            # write the file
+python scripts/licences.py --check    # exit with 1 when it is behind Cargo.lock
+```
+
+<!-- TODO: the address of the public repository, the one `Cargo.toml` holds. -->
+
+[Apache 2.0]: https://example.org/markmot/blob/main/LICENSE-APACHE
+[MIT]: https://example.org/markmot/blob/main/LICENSE-MIT
+[The style]: https://example.org/markmot/blob/main/docs/style.md

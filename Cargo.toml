@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT OR Apache-2.0"
-# TODO: the address of the public repository, the one place that holds it.
+# TODO: the address of the public repository, in `pyproject.toml` and `README.md` too.
 repository = "https://example.org/markmot"
 # Until the first release: `cargo publish` refuses the crate.
 publish = false
@@ -17,8 +17,11 @@ clap = { version = "4.6.10", features = ["derive"] }
 # Pinned: the render check compares the trees this release builds.
 comrak = { version = "=1.4.0", default-features = false }
 libtest-mimic = "0.8.2"
+markmot = { path = "crates/markmot", default-features = false }
 # Pinned: `unstable_machinery`, the lexer, changes between releases.
 minijinja = { version = "=3.1.0", default-features = false, features = ["unstable_machinery"] }
+# One wheel for Python 3.14 and every later one.
+pyo3 = { version = "0.30.1", features = ["abi3-py314"] }
 regex = "1.13.2"
 rustix = { version = "1.1.7", default-features = false, features = ["fs", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -53,3 +56,10 @@ missing_panics_doc = "allow"
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The Python wheel: a panic has to unwind to be caught, whatever the command's own profile sets.
+[profile.wheel]
+inherits = "release"
+panic = "unwind"
+lto = "thin"
+strip = true

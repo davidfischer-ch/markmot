@@ -17,7 +17,7 @@ const FORMATTED: &str = "a b\n";
 /// Return a page whose render would change in more places than the formatter keeps as written: a
 /// list under a line of text, its last paragraph two spaces in.
 fn refused() -> String {
-    "# A\n\nb\n* c\n\n  d\n\n\ne   f\n\ng\n\nh\n\n".repeat(10)
+    "> a\n<br>\n# B\n".repeat(400)
 }
 
 /// Return an empty folder for the test `name`, the root of a repository.
@@ -144,7 +144,7 @@ fn a_refused_standard_input_leaves_the_standard_output_empty() {
     assert_eq!(stdout(&output), "");
     let message = stderr(&output);
     assert!(
-        message.starts_with("markmot: <stdin>:4: formatting would change its render: CommonMark: "),
+        message.starts_with("markmot: <stdin>:2: formatting would change its render: CommonMark: "),
         "{message}"
     );
 }
@@ -163,7 +163,7 @@ fn a_page_whose_render_would_change_is_left_as_written() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "");
     let expected = format!(
-        "markmot: {}:4: formatting would change its render: CommonMark: ",
+        "markmot: {}:2: formatting would change its render: CommonMark: ",
         page.display()
     );
     assert!(
@@ -177,15 +177,41 @@ fn a_page_whose_render_would_change_is_left_as_written() {
 
 #[test]
 fn a_block_that_would_render_otherwise_is_left_as_written_alone() {
-    let kept = "b\n* c\n\n  d\n";
-    let page = file(
-        &folder("held"),
-        "page.md",
-        &format!("a   b\n\n{kept}\nc\n\nd   e\n"),
+    let kept = " * b\n  ***\n";
+    let written = format!("a   b\n\n{kept}\nc\n\nd   e\n");
+    let formatted = format!("a   b\n\n{kept}\nc\n\nd e\n");
+    let page = file(&folder("held"), "page.md", &written);
+    let warning = |line: usize, blocks: &str, them: &str| {
+        format!(
+            "{}:{line}: {blocks} left as written: formatting {them} would change the render\n",
+            page.display()
+        )
+    };
+    let one = warning(3, "1 block", "it");
+    let output = fmt(&["--check"], &page);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        format!("markmot: {one}markmot: 1 page would change\n")
     );
     let output = fmt(&[], &page);
-    assert_eq!(stderr(&output), "markmot: 1 page changed\n");
-    assert_eq!(read(&page), format!("a   b\n\n{kept}\nc\n\nd e\n"));
+    assert_eq!(
+        stderr(&output),
+        format!("markmot: {one}markmot: 1 page changed\n")
+    );
+    assert_eq!(read(&page), formatted);
+    // The page is formatted: nothing is left to change, and the block is named still.
+    let output = fmt(&["--check"], &page);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stderr(&output),
+        format!("markmot: {one}markmot: 0 pages would change\n")
+    );
+
+    let twice = format!("{formatted}\n{kept}");
+    file(page.parent().unwrap(), "page.md", &twice);
+    let two = warning(3, "2 blocks", "them");
+    assert!(stderr(&fmt(&["--check"], &page)).starts_with(&format!("markmot: {two}")));
 }
 
 /// Two bullets make two lists to CommonMark, which one bullet would join.

@@ -14,5 +14,9 @@
   page as written under a `mkdocs.yml` with that plugin, and is text without a `mkdocs.yml`.
   The library takes either, by `Flavor::unread_jinja`.
 * A block whose render would change is kept as written with the ones beside it, and the rest of its
-  page is formatted.
+  page is formatted. The command names the line of the first one, and the library gives the lines of
+  each (`format_page`).
 * Three settings: `line-width`, `bullet` and `blank-lines-before-heading`.
+* The Python package, for Python 3.14 and later: `markmot.format`, which returns a text formatted or
+  raises `markmot.RefusedError`, the types, and the command.
+* `LICENSE-THIRD-PARTY.txt`: the licences of the crates the command and the package are linked with.

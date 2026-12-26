@@ -1,0 +1,67 @@
+[build-system]
+requires = ['maturin>=1.17.1,<2']
+build-backend = 'maturin'
+
+[project]
+name = 'markmot'
+description = 'A Markdown formatter that leaves a page untouched when its render would change'
+keywords = ['commonmark', 'formatter', 'markdown', 'mkdocs']
+license = 'MIT OR Apache-2.0'
+license-files = ['LICENSE-APACHE', 'LICENSE-MIT', 'LICENSE-THIRD-PARTY.txt']
+readme = 'README.md'
+requires-python = '>=3.14'
+dynamic = ['version']   # the one of the workspace, in Cargo.toml
+classifiers = [
+    'Environment :: Console',
+    'Intended Audience :: Developers',
+    'Operating System :: POSIX :: Linux',
+    'Programming Language :: Python :: 3',
+    'Programming Language :: Python :: 3.14',
+    'Programming Language :: Python :: Implementation :: CPython',
+    'Programming Language :: Rust',
+    'Topic :: Text Processing :: Markup :: Markdown',
+    'Typing :: Typed',
+]
+
+[project.urls]
+# TODO: the address of the public repository, the one `Cargo.toml` holds.
+Repository = 'https://example.org/markmot'
+
+[project.scripts]
+markmot = 'markmot._markmot:run_command'
+
+[dependency-groups]
+test = ['mypy>=1.19', 'pytest>=9.1.1', 'ruff>=0.14.0']
+
+[tool.maturin]
+manifest-path = 'crates/markmot-python/Cargo.toml'
+python-source = 'crates/markmot-python/python'
+module-name = 'markmot._markmot'
+profile = 'wheel'
+locked = true
+# A folder is left out but for the files after it, each on a `!`: a file added there by mistake is
+# never published. The last pattern a file matches counts.
+exclude = [
+    'crates/markmot-python/python/**',
+    '!crates/markmot-python/python/markmot/__init__.py',
+    '!crates/markmot-python/python/markmot/_markmot.pyi',
+    '!crates/markmot-python/python/markmot/py.typed',
+]
+
+[tool.maturin.sbom]
+rust = false   # it names each crate of the workspace by its folder on the machine that built it
+
+[tool.mypy]
+strict = true
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.format]
+quote-style = 'single'
+
+[tool.ruff.lint]
+select = ['E', 'F', 'I', 'N', 'UP', 'W']
+
+[tool.ruff.lint.isort]
+known-first-party = ['markmot']

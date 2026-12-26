@@ -1,0 +1,27 @@
+[package]
+name = "markmot-python"
+description = "The Python extension of markmot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+readme = "../../README.md"
+# What the source distribution takes of this folder, its Python package aside (`pyproject.toml`).
+include = ["/src/**/*.rs"]
+
+[lib]
+name = "_markmot"
+crate-type = ["cdylib"]
+# Its tests are pytest's, on the installed wheel: a test executable would link libpython.
+test = false
+doctest = false
+
+[dependencies]
+# Its command, which `run_command` runs, is the one feature it takes.
+markmot = { workspace = true, features = ["cli"] }
+pyo3.workspace = true
+
+[lints]
+workspace = true

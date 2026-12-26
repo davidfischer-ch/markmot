@@ -17,7 +17,8 @@ use crate::flavor::{Containers, Flavor};
 use crate::jinja::{self, Rejected};
 use crate::settings::{LineWidth, Settings};
 use crate::spaces::{Inline, Place};
-use crate::{html, list, table, verify, wrap};
+use crate::verify::Page;
+use crate::{html, list, table, wrap};
 
 /// An ATX heading's opening, its `#` marks in the first group.
 static HEADING: LazyLock<Regex> =
@@ -52,6 +53,10 @@ static HTML_TO_BLANK: LazyLock<Regex> = LazyLock::new(|| {
 static LONE_TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^ {0,3}</?[A-Za-z][A-Za-z0-9-]*(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?/?>\s*$"#)
         .expect("a valid pattern")
+});
+/// The start tag of an element whose end tag, and no blank line, ends the raw HTML it opens.
+static VERBATIM_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^ {0,3}<(?:pre|script|style|textarea)(?:[\s>]|$)").expect("a valid pattern")
 });
 /// The tags Python-Markdown keeps as a raw block when one opens a line.
 #[rustfmt::skip]
@@ -261,22 +266,76 @@ pub(crate) struct Written {
     pub(crate) text: String,
     /// The lines of it kept as written on request, each run by its indexes.
     pub(crate) held: Vec<Range<usize>>,
+    /// The lines of each block of the text it was written from, the blank lines under it left out,
+    /// a run kept on request being one block.
+    pub(crate) blocks: Vec<Range<usize>>,
+}
+
+/// The blocks of a page that take long to write, each with its lines once written: a page written
+/// again finds most of them as they were.
+#[derive(Default)]
+pub(crate) struct Memo {
+    /// The text written of each block, by its source.
+    written: HashMap<String, String>,
+}
+
+impl Memo {
+    /// Return the key of `block`: its source behind a letter for its kind, `None` for a block
+    /// written in no time.
+    fn key(block: &Block) -> Option<String> {
+        let (kind, lines) = match block {
+            Block::List(lines) => ("l".to_owned(), lines),
+            Block::Quote(lines) => ("q".to_owned(), lines),
+            Block::Html(lines) => ("h".to_owned(), lines),
+            Block::Admonition { header, gap, body } => (format!("a{gap}{header}"), body),
+            Block::Heading(..)
+            | Block::Kept { .. }
+            | Block::Opaque(_)
+            | Block::Held(_)
+            | Block::Paragraph(_)
+            | Block::Table(_) => return None,
+        };
+        Some(format!("{kind}\n{}", lines.join("\n")))
+    }
+
+    /// Return the lines `write` makes of `block`, taken from an earlier call on the same block.
+    fn lines(&mut self, block: &Block, write: impl FnOnce() -> Vec<String>) -> Vec<String> {
+        let Some(key) = Self::key(block) else {
+            return write();
+        };
+        if let Some(text) = self.written.get(&key) {
+            return text.split('\n').map(str::to_owned).collect();
+        }
+        let lines = write();
+        if !lines.is_empty() {
+            self.written.insert(key, lines.join("\n"));
+        }
+        lines
+    }
 }
 
 /// Return `text` written as `settings` set, read in `flavor`: its Jinja in its dialect, plain
-/// Markdown when it has none; each run of lines of `held`, which opens on a block, as written. A
-/// page whose Jinja the lexer rejects is an error.
+/// Markdown when it has none; each run of lines of `held`, which opens on a block, as written. The
+/// blocks `memo` holds, of a page written with the same settings and flavor, are not written again.
+/// A page whose Jinja the lexer rejects is an error.
 pub(crate) fn format_page(
     text: &str,
     settings: &Settings,
     flavor: &Flavor,
     held: &[Range<usize>],
+    memo: &mut Memo,
 ) -> Result<Written, Rejected> {
     let masked = jinja::mask(text, flavor.jinja.as_ref())?;
     let lines: Vec<&str> = masked.text.lines().collect();
     let options = Options::of_page(settings, flavor);
     let parsed = parse(&lines, options, Within::Page, held);
-    let (output, starts) = write(&parsed, settings.line_width, Within::Page, options);
+    let (output, starts) = write(
+        &parsed,
+        settings.line_width,
+        Within::Page,
+        options,
+        Some(memo),
+    );
     let formatted = if output.is_empty() {
         String::new()
     } else {
@@ -303,127 +362,108 @@ pub(crate) fn format_page(
             | Block::Table(_) => None,
         })
         .collect();
-    Ok(Written { text, held })
-}
-
-/// Return the lines of each block of `text`, read as `format_page` reads it, the blank lines under
-/// it left out.
-pub(crate) fn spans(
-    text: &str,
-    settings: &Settings,
-    flavor: &Flavor,
-) -> Result<Vec<Range<usize>>, Rejected> {
-    let masked = jinja::mask(text, flavor.jinja.as_ref())?;
-    let lines: Vec<&str> = masked.text.lines().collect();
-    let options = Options::of_page(settings, flavor);
-    let starts = parse(&lines, options, Within::Page, &[]).starts;
-    Ok(starts
+    let ends = parsed.starts.iter().copied().skip(1).chain([lines.len()]);
+    let blocks = parsed
+        .starts
         .iter()
-        .enumerate()
-        .map(|(index, &start)| {
-            let next = starts.get(index + 1).copied().unwrap_or(lines.len());
-            start..start + trim_trailing_blank(&lines[start..next]).len()
-        })
-        .collect())
+        .zip(ends)
+        .map(|(&start, next)| start..start + trim_trailing_blank(&lines[start..next]).len())
+        .collect();
+    Ok(Written { text, held, blocks })
 }
 
 /// Return the lines of `parsed` alone, as `write` writes them.
 fn render(parsed: &Parsed, width: LineWidth, within: Within, options: Options) -> Vec<String> {
-    write(parsed, width, within, options).0
+    write(parsed, width, within, options, None).0
 }
 
 /// Return the lines of `parsed`, read `within` a text, prose filled to `width`, one blank line
 /// between two blocks and as many above a `#` or `##` heading as `options` sets, none between kept
 /// lines and a block that touches them, nor between two blocks that touch but for a heading; and
-/// the index of the first line of each block.
+/// the index of the first line of each block. A block `memo` holds is not written again.
 fn write(
     parsed: &Parsed,
     width: LineWidth,
     within: Within,
     options: Options,
+    mut memo: Option<&mut Memo>,
 ) -> (Vec<String>, Vec<usize>) {
-    let blocks = &parsed.blocks;
     let mut output: Vec<String> = Vec::new();
     let mut starts = Vec::new();
-    for (index, block) in blocks.iter().enumerate() {
+    for (index, block) in parsed.blocks.iter().enumerate() {
         if index > 0 {
             let blanks = blank_lines_above(parsed, index, options);
             output.extend(std::iter::repeat_n(String::new(), blanks));
         }
         starts.push(output.len());
-        match block {
-            Block::Heading(_, line) => {
-                output.push(line.trim_end_matches(wrap::is_break_space).to_owned());
+        let write = || write_block(block, width, within, options);
+        output.extend(match &mut memo {
+            Some(memo) => memo.lines(block, write),
+            None => write(),
+        });
+    }
+    (output, starts)
+}
+
+/// Return the lines of `block`, of a text `parse` read `within` another, prose filled to `width`.
+fn write_block(block: &Block, width: LineWidth, within: Within, options: Options) -> Vec<String> {
+    let content = |lines: &[&str], width: LineWidth, within: Within| {
+        let options = options.nested();
+        render(&parse(lines, options, within, &[]), width, within, options)
+    };
+    let inside = |other: Within| {
+        if within == Within::Admonition {
+            within
+        } else {
+            other
+        }
+    };
+    match block {
+        Block::Heading(_, line) => {
+            vec![line.trim_end_matches(wrap::is_break_space).to_owned()]
+        }
+        Block::List(lines) => list::format(lines, width, options),
+        Block::Opaque(lines) | Block::Held(lines) | Block::Kept { lines, .. } => {
+            lines.iter().map(|line| (*line).to_owned()).collect()
+        }
+        Block::Admonition { header, gap, body } => {
+            let mut output = vec![(*header).to_owned()];
+            if *gap {
+                output.push(String::new());
             }
-            Block::List(lines) => output.extend(list::format(lines, width, options)),
-            Block::Opaque(lines) | Block::Held(lines) | Block::Kept { lines, .. } => {
-                output.extend(lines.iter().map(|line| (*line).to_owned()));
-            }
-            Block::Admonition { header, gap, body } => {
-                output.push((*header).to_owned());
-                if *gap {
-                    output.push(String::new());
-                }
-                let width = width.behind(ADMONITION_INDENT.len());
-                let options = options.nested();
-                let body = render(
-                    &parse(body, options, Within::Admonition, &[]),
-                    width,
-                    Within::Admonition,
-                    options,
-                );
-                output.extend(body.into_iter().map(|line| {
-                    if line.is_empty() {
-                        line
-                    } else {
-                        ADMONITION_INDENT.to_owned() + &line
-                    }
-                }));
-            }
-            Block::Paragraph(lines) => output.extend(paragraph(lines, "", "", width)),
-            Block::Quote(content) => {
-                let within = if within == Within::Admonition {
-                    within
+            let width = width.behind(ADMONITION_INDENT.len());
+            let body = content(body, width, Within::Admonition);
+            output.extend(body.into_iter().map(|line| {
+                if line.is_empty() {
+                    line
                 } else {
-                    Within::Quote
-                };
-                let width = width.behind(QUOTE_PREFIX.len());
-                let options = options.nested();
-                let content = render(
-                    &parse(content, options, within, &[]),
-                    width,
-                    within,
-                    options,
-                );
-                output.extend(content.into_iter().map(|line| {
+                    ADMONITION_INDENT.to_owned() + &line
+                }
+            }));
+            output
+        }
+        Block::Paragraph(lines) => paragraph(lines, "", "", width),
+        Block::Quote(lines) => {
+            let width = width.behind(QUOTE_PREFIX.len());
+            let lines = content(lines, width, inside(Within::Quote));
+            lines
+                .into_iter()
+                .map(|line| {
                     if line.is_empty() {
                         QUOTE_PREFIX.trim_end().to_owned()
                     } else {
                         QUOTE_PREFIX.to_owned() + &line
                     }
-                }));
-            }
-            Block::Table(lines) => output.extend(table::format(lines, width)),
-            Block::Html(lines) => {
-                let within = if within == Within::Admonition {
-                    within
-                } else {
-                    Within::Html
-                };
-                let options = options.nested();
-                let markdown = |content: &[&str], width: LineWidth| {
-                    render(
-                        &parse(content, options, within, &[]),
-                        width,
-                        within,
-                        options,
-                    )
-                };
-                output.extend(html::format(lines, width, options.md_in_html, &markdown));
-            }
+                })
+                .collect()
+        }
+        Block::Table(lines) => table::format(lines, width),
+        Block::Html(lines) => {
+            let markdown =
+                |lines: &[&str], width: LineWidth| content(lines, width, inside(Within::Html));
+            html::format(lines, width, options.md_in_html, &markdown)
         }
     }
-    (output, starts)
 }
 
 /// Return the count of blank lines between the block at `index` of `parsed`, not the first, and the
@@ -588,7 +628,10 @@ fn parse<'a>(
     within: Within,
     held: &[Range<usize>],
 ) -> Parsed<'a> {
-    let held_at = |start: usize| held.iter().find(|range| range.start == start);
+    let held_at = |start: usize| {
+        let place = held.binary_search_by_key(&start, |range| range.start);
+        place.ok().map(|place| &held[place])
+    };
     let mut blocks = Vec::new();
     let mut touches = Vec::new();
     // The index of each block's first line.
@@ -657,16 +700,14 @@ fn parse<'a>(
                 continue;
             }
             blocks.push(Block::List(lines[start..index].to_vec()));
-            // CommonMark reads the lines indented under a block that ends the list in its item
-            // still: written at the margin, they would leave it.
-            let next = run_end(lines, index, is_blank);
-            let end = indented_end(lines, next, comments);
-            if end > next {
-                touches.push(!is_blank(lines[next - 1]));
-                starts.push(next);
-                blocks.push(Block::Opaque(lines[next..end].to_vec()));
-                index = end;
-            }
+            index = push_indented(
+                &mut blocks,
+                &mut touches,
+                &mut starts,
+                lines,
+                index,
+                comments,
+            );
         } else if is_opaque_start(line) {
             index = opaque_end(lines, index, comments);
             let block = opaque_block(lines, start, index, options, comments);
@@ -675,6 +716,13 @@ fn parse<'a>(
             let (block, end) = text_block(lines, start, options);
             index = end;
             blocks.push(block);
+            // A marker under a line of text opens a list to CommonMark.
+            if lines[start + 1..end]
+                .iter()
+                .any(|line| LIST_ITEM.is_match(line) && leading_spaces(line) < 4)
+            {
+                index = push_indented(&mut blocks, &mut touches, &mut starts, lines, end, comments);
+            }
         }
     }
     keep_touching_as_written(&mut blocks, &touches, &starts, lines);
@@ -684,6 +732,28 @@ fn parse<'a>(
         touches,
         starts,
     }
+}
+
+/// Push the lines of `lines` indented under the block that ends at `end`, blank lines between, and
+/// return the index past them: CommonMark reads them in the last item of the list the block ends
+/// on, which they would leave written at the margin. The comments of the text end at `comments`.
+fn push_indented<'a>(
+    blocks: &mut Vec<Block<'a>>,
+    touches: &mut Vec<bool>,
+    starts: &mut Vec<usize>,
+    lines: &[&'a str],
+    end: usize,
+    comments: usize,
+) -> usize {
+    let start = run_end(lines, end, is_blank);
+    let past = indented_end(lines, start, comments);
+    if past == start {
+        return end;
+    }
+    touches.push(!is_blank(lines[start - 1]));
+    starts.push(start);
+    blocks.push(Block::Opaque(lines[start..past].to_vec()));
+    past
 }
 
 /// Return the block of the text opening on `lines[start]`, read with `options`, and the index past
@@ -1165,20 +1235,17 @@ fn quote<'a>(lines: &[&'a str], options: Options) -> Option<Block<'a>> {
 /// Return whether the quote `lines`, of a text read with `options`, renders the same once each line
 /// of its `content` has its `>`.
 fn joins_its_lazy_lines(lines: &[&str], content: &[&str], options: Options) -> bool {
-    if options.depth >= MAX_LAZY {
+    // A tag alone ends the quote for GitHub, and is more of its text to CommonMark.
+    let tag = |line: &&str| !line.starts_with('>') && is_lone_tag(line);
+    if options.depth >= MAX_LAZY || lines.iter().any(tag) {
         return false;
     }
     let quoted: Vec<String> = content
         .iter()
         .map(|line| format!("{QUOTE_PREFIX}{line}"))
         .collect();
-    verify::compare(
-        &lines.join("\n"),
-        &quoted.join("\n"),
-        None,
-        options.containers,
-    )
-    .is_ok()
+    let page = |text: String| Page::of(text, None, options.containers);
+    page(lines.join("\n")).reads_as(&page(quoted.join("\n")))
 }
 
 /// Return the quote of a list that `lines` hold, formatted as one of a text read with `options` is,
@@ -1561,6 +1628,12 @@ fn runs_to_blank_line(line: &str) -> bool {
     }
 }
 
+/// Return whether `line` holds a tag alone that opens raw HTML under a blank line and none under a
+/// line of text, as CommonMark reads it: any but a block-level one and `<pre>` and its like.
+pub(crate) fn is_lone_tag(line: &str) -> bool {
+    LONE_TAG.is_match(line) && !HTML_TO_BLANK.is_match(line) && !VERBATIM_TAG.is_match(line)
+}
+
 /// Return the index past the list whose items end at `end` when a raw HTML block right under them
 /// goes on into more items: CommonMark reads the block in the last item, and the list past it.
 /// `None` when no such block touches them, or none of its lines past its end tag opens an item. The
@@ -1673,9 +1746,15 @@ mod tests {
 
     /// Return `text` written once as `settings` set.
     fn written(text: &str, settings: &Settings) -> String {
-        format_page(text, settings, &Flavor::default(), &[])
-            .unwrap()
-            .text
+        format_page(
+            text,
+            settings,
+            &Flavor::default(),
+            &[],
+            &mut Memo::default(),
+        )
+        .unwrap()
+        .text
     }
 
     /// Return `text` formatted with the defaults.
@@ -1777,10 +1856,12 @@ mod tests {
     fn a_page_holding_a_run_of_lines_names_the_lines_it_takes() {
         let text = "a\nb\n\n# T   #\n\n-   c\n\nd   e\n";
         let settings = Settings::default();
-        let spans = spans(text, &settings, &Flavor::default()).unwrap();
-        assert_eq!(spans, [0..2, 3..4, 5..6, 7..8]);
         let held = std::slice::from_ref(&(3..6));
-        let page = format_page(text, &settings, &Flavor::default(), held).unwrap();
+        let memo = &mut Memo::default();
+        let page = format_page(text, &settings, &Flavor::default(), &[], memo).unwrap();
+        assert_eq!(page.blocks, [0..2, 3..4, 5..6, 7..8]);
+        let page = format_page(text, &settings, &Flavor::default(), held, memo).unwrap();
+        assert_eq!(page.blocks, [0..2, 3..6, 7..8]);
         assert_eq!(page.text, "a b\n\n\n# T   #\n\n-   c\n\nd e\n");
         assert_eq!(page.held, held);
     }

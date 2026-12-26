@@ -1,0 +1,5 @@
+# The Python extension compiles against the stable ABI alone: no Python has to be installed for a
+# command on the whole workspace, and none is linked.
+[env]
+PYO3_BUILD_EXTENSION_MODULE = "1"
+PYO3_NO_PYTHON = "1"

@@ -10,7 +10,7 @@ use crate::verify::Difference;
 
 /// Why a page is left as it is.
 ///
-/// Its message is its own alone: that of the [`source`](Error::source) says what was found.
+/// Its message is its own alone: that of the [`source`](Error::source) gives what was found.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Refusal {
@@ -34,7 +34,12 @@ pub enum Refusal {
     /// Its text would be over ten times as long once formatted.
     Length,
     /// Its text changes again each time it is formatted.
-    Unsettled,
+    #[non_exhaustive]
+    Unsettled {
+        /// Why the text formatted cannot be formatted in turn, when it is refused, its line one of
+        /// that text.
+        cause: Option<Box<Self>>,
+    },
     /// A panic stopped the formatter or a parser it calls, with this message.
     Panic(String),
 }
@@ -52,7 +57,7 @@ impl Refusal {
             Self::Jinja(rejected) => rejected.line,
             Self::Render(difference) => Some(difference.line),
             Self::CarriageReturn { line } | Self::Nesting { line } => Some(*line),
-            Self::Length | Self::Unsettled | Self::Panic(_) => None,
+            Self::Length | Self::Unsettled { .. } | Self::Panic(_) => None,
         }
     }
 }
@@ -88,7 +93,7 @@ impl fmt::Display for Refusal {
             Self::Length => {
                 formatter.write_str("formatting would make its text over ten times as long")
             }
-            Self::Unsettled => {
+            Self::Unsettled { .. } => {
                 formatter.write_str("its text changes again each time it is formatted")
             }
             Self::Panic(message) => {
@@ -103,11 +108,10 @@ impl Error for Refusal {
         match self {
             Self::Jinja(rejected) => Some(rejected),
             Self::Render(difference) => Some(difference),
-            Self::CarriageReturn { .. }
-            | Self::Nesting { .. }
-            | Self::Length
-            | Self::Unsettled
-            | Self::Panic(_) => None,
+            Self::Unsettled { cause } => cause.as_deref().map(|cause| cause as _),
+            Self::CarriageReturn { .. } | Self::Nesting { .. } | Self::Length | Self::Panic(_) => {
+                None
+            }
         }
     }
 }

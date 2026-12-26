@@ -19,6 +19,15 @@
 //! and writes files (`cli::run`). A program that calls the library alone turns it off with
 //! `default-features = false`.
 
+use std::ops::RangeInclusive;
+use std::panic::{self, AssertUnwindSafe};
+
+pub use flavor::{Extension, Flavor, SiteConfig, SiteError};
+pub use jinja::{Delimiters, Rejected, UnreadJinja};
+pub use refusal::Refusal;
+pub use settings::{Bullet, HeadingGap, LineWidth, SettingError, Settings};
+pub use verify::{Difference, Renderer};
+
 mod blocks;
 #[cfg(feature = "cli")]
 pub mod cli;
@@ -35,14 +44,6 @@ mod verify;
 mod wrap;
 mod yaml;
 
-use std::panic::{self, AssertUnwindSafe};
-
-pub use flavor::{Extension, Flavor, SiteConfig, SiteError};
-pub use jinja::{Delimiters, Rejected, UnreadJinja};
-pub use refusal::Refusal;
-pub use settings::{Bullet, HeadingGap, LineWidth, SettingError, Settings};
-pub use verify::{Difference, Renderer};
-
 /// The times a text grows by at most once formatted, `GROWTH_ALLOWANCE` bytes aside.
 const MAX_GROWTH: usize = 10;
 /// The bytes a text grows by whatever its length, which the layout of a short one needs.
@@ -51,9 +52,20 @@ const GROWTH_ALLOWANCE: usize = 64 << 10;
 /// The mark some editors open a file on.
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
+/// A page formatted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Formatted {
+    /// Its text.
+    pub text: String,
+    /// The lines, counted from 1 in the page given, of each block kept as written because it would
+    /// render otherwise, in order. The blocks beside one are kept as well.
+    pub kept: Vec<RangeInclusive<usize>>,
+}
+
 /// Return `text` formatted as `settings` set, read in `flavor`, its line endings those of its first
 /// line and its byte order mark kept. A block that would render otherwise is kept as written, with
-/// the blocks beside it.
+/// the blocks beside it: [`format_page`] names them.
 ///
 /// # Errors
 ///
@@ -63,6 +75,15 @@ const BYTE_ORDER_MARK: char = '\u{feff}';
 /// and one a panic stops, in the formatter or in a parser it calls: the caller then keeps its text.
 /// A program built with `panic = "abort"` ends on that panic instead.
 pub fn format(text: &str, settings: &Settings, flavor: &Flavor) -> Result<String, Refusal> {
+    format_page(text, settings, flavor).map(|page| page.text)
+}
+
+/// Return `text` formatted as [`format()`] does, with the lines of the blocks kept as written.
+///
+/// # Errors
+///
+/// Those of [`format()`].
+pub fn format_page(text: &str, settings: &Settings, flavor: &Flavor) -> Result<Formatted, Refusal> {
     panic::catch_unwind(AssertUnwindSafe(|| format_checked(text, settings, flavor)))
         .unwrap_or_else(|payload| Err(Refusal::from_panic(payload.as_ref())))
 }
@@ -76,8 +97,8 @@ pub fn compare(before: &str, after: &str, flavor: &Flavor) -> Result<(), Refusal
     verify::compare(before, after, flavor.jinja.as_ref(), flavor.containers)
 }
 
-/// Return `text` formatted as [`format()`] does, a panic let through.
-fn format_checked(text: &str, settings: &Settings, flavor: &Flavor) -> Result<String, Refusal> {
+/// Return `text` formatted as [`format_page`] does, a panic let through.
+fn format_checked(text: &str, settings: &Settings, flavor: &Flavor) -> Result<Formatted, Refusal> {
     let body = text.strip_prefix(BYTE_ORDER_MARK);
     let mark = body.map_or("", |_| "\u{feff}");
     let body = body.unwrap_or(text);
@@ -91,10 +112,24 @@ fn format_checked(text: &str, settings: &Settings, flavor: &Flavor) -> Result<St
         });
     }
     let mut formatted = fallback::format(&body, settings, flavor)?;
-    if carriage_returns {
-        formatted = formatted.replace('\n', "\r\n");
+    formatted.text = restored(&formatted.text, mark, carriage_returns, text.len())?;
+    Ok(formatted)
+}
+
+/// Return `text`, formatted from one of `typed` bytes, behind `mark`, its lines ending on a
+/// carriage return too when `carriage_returns`; a refusal when that is too long.
+fn restored(
+    text: &str,
+    mark: &str,
+    carriage_returns: bool,
+    typed: usize,
+) -> Result<String, Refusal> {
+    let ending = if carriage_returns { "\r\n" } else { "\n" };
+    let restored = mark.to_owned() + &text.replace('\n', ending);
+    if outgrows(restored.len(), typed) {
+        return Err(Refusal::Length);
     }
-    Ok(mark.to_owned() + &formatted)
+    Ok(restored)
 }
 
 /// Return whether a text of `after` bytes, `before` as typed, is too long to be written or checked:
@@ -166,12 +201,12 @@ mod tests {
     #[test]
     fn a_refusal_names_the_line_the_renderer_and_the_node() {
         let refusal = format(
-            &"# A\n\nb\n* c\n\n  d\n\ne\n\nf\n\ng\n\n".repeat(10),
+            &"> a\n<br>\n# B\n".repeat(400),
             &Settings::default(),
             &Flavor::default(),
         )
         .unwrap_err();
-        assert_eq!(refusal.line(), Some(4), "{refusal}");
+        assert_eq!(refusal.line(), Some(2), "{refusal}");
         assert_eq!(refusal.to_string(), "formatting would change its render");
         let cause = refusal.source().unwrap().to_string();
         assert!(cause.starts_with("CommonMark: `"), "{cause}");
@@ -191,6 +226,27 @@ mod tests {
         assert_eq!(formatted(&text), text);
         let html = text.replace(" a a", "<br>a a");
         assert!(formatted(&html).len() < 2 * html.len());
+    }
+
+    #[test]
+    fn the_line_endings_count_in_the_length_of_a_text() {
+        let text = "a\n".repeat(GROWTH_ALLOWANCE / 2);
+        assert_eq!(restored(&text, "", false, 0).unwrap(), text);
+        assert!(matches!(restored(&text, "", true, 0), Err(Refusal::Length)));
+        assert!(restored(&text, "\u{feff}", false, 0).is_err());
+        assert_eq!(
+            restored("a\n", "\u{feff}", true, 2).unwrap(),
+            "\u{feff}a\r\n"
+        );
+    }
+
+    #[test]
+    fn a_block_kept_as_written_is_named_by_its_lines() {
+        let kept = " * b\n  ***\n";
+        let page = format!("\u{feff}a   b\r\n\r\nc\r\n\r\n{kept}\r\nd\r\n");
+        let page = format_page(&page, &Settings::default(), &Flavor::default()).unwrap();
+        assert!(page.kept.iter().eq([&(5..=5)]), "{:?}", page.kept);
+        assert!(page.text.starts_with("\u{feff}a b\r\n"));
     }
 
     #[test]

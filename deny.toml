@@ -6,6 +6,7 @@ yanked = "deny"
 [licenses]
 allow = [
     "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "MIT",
@@ -15,9 +16,11 @@ allow = [
     "Zlib",
 ]
 
-# Bans: two versions of one crate warn; a wildcard version requirement fails.
+# Bans: two versions of one crate warn; a wildcard version requirement fails, except the path by
+# which one unpublished member of the workspace depends on another.
 [bans]
 wildcards = "deny"
+allow-wildcard-paths = true
 
 # Sources: crates.io alone.
 [sources]

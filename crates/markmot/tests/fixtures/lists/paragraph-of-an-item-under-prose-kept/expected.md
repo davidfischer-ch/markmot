@@ -1,6 +1,6 @@
 Some prose.
 
-One   more.
+One more.
 
 Intro.
 * a

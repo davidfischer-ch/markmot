@@ -95,7 +95,8 @@ would change ([The render check](#the-render-check)): the rest of the page is fo
 
 ## Kept whole
 
-* **Front matter** in YAML (`---`), TOML (`+++`) or JSON (`;;;`), when it opens the page.
+* **Front matter** in YAML (`---`), TOML (`+++`) or JSON (`;;;`), when it opens the page, with the
+  text right under it, up to a blank line.
 * **A block opening on `:::`**: a container up to the `:::` that closes it, or an identifier
   mkdocstrings documents, with its indented options.
 * **A block opening on `///`**, as `pymdownx.blocks` reads one, up to the `///` that closes it.
@@ -122,7 +123,11 @@ item's text. At four spaces, both nest it.
     * a block that has to move holds lines at different indentations, a fence's content aside;
     * a line of indented code would land where CommonMark reads code and Python-Markdown text.
 * **A marker right under a line of prose** continues that paragraph, as Python-Markdown reads it,
-  unless that line ends on `:`. The lines are kept as written either way.
+  unless that line ends on `:`. The lines are kept as written either way, and so are the ones
+  indented under them past a blank line, which CommonMark reads in the last item.
+* **A tag alone on its line, right under the text of an item** and short of it (`<br>`, `</span>`),
+  keeps the whole list as written: CommonMark reads it in the item, and GitHub ends the list there.
+  The tag of a block (`</div>`) ends it for every renderer.
 * **A list is kept as written, whole**, when an item of it is read in two ways:
     * its marker stands alone on its line: Python-Markdown reads a paragraph;
     * it opens on a fence, as in `` * ```js ``, on an admonition or on a content tab:
@@ -222,10 +227,19 @@ with MiniJinja's lexer.
 
 ## The render check
 
-A page is written once it is found to render the same before and after. At the first difference, the
-block it is in and the two beside it are kept as written, with the blank lines between them, and the
-rest of the page is written and checked again, eight times at most. A page that still differs then
-is left as written, and the warning names the line, the renderer and the first node that differs.
+A page is written once it is found to render the same before and after. Each block that would not is
+kept as written, with the two beside it and the blank lines between them, and the rest of the page
+is written and checked again. The command names such a page, and its exit code is that of any other:
+
+```text
+markmot: docs/a.md:12: 2 blocks left as written: formatting them would change the render
+```
+
+The line is that of the first of these blocks, and the count leaves out the ones beside them.
+
+A page that still renders otherwise after four more tries is left as written, and the warning names
+the line, the renderer and the first node that differs. So is one the formatter and the check would
+read over 32 times to get there, a page under 256 kB counting for that much.
 
 A page whose text would be over ten times as long once formatted, and 64 kB more, is left as written
 too, before its render is checked: the memory taken stays within bounds. So is a page holding a

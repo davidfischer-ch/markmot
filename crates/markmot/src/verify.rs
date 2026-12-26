@@ -13,9 +13,11 @@
 //! its title line as written. Jinja compares as the exact text of its tags and of the lines it
 //! spans.
 
+use std::cell::OnceCell;
 use std::error::Error;
 use std::fmt;
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::LazyLock;
 
 use comrak::nodes::{AstNode, ListType, NodeValue};
@@ -124,37 +126,147 @@ pub(crate) fn compare(
     dialect: Option<&Dialect>,
     containers: Containers,
 ) -> Result<(), Refusal> {
-    compare_jinja(before, after, dialect).map_err(Refusal::Render)?;
-    compare_texts(&Text::of(before), &Text::of(after), containers, 0)
+    let page = |text: &str| Page::of(text.to_owned(), dialect, containers);
+    page(before).compare(&page(after))
 }
 
-/// Return whether the Jinja of `before` and `after` is the same text, tag for tag in page order.
-fn compare_jinja(before: &str, after: &str, dialect: Option<&Dialect>) -> Result<(), Difference> {
-    let masked = |text: &str| jinja::tags(text, dialect);
-    let (Some(before_pieces), after_pieces) = (masked(before), masked(after)) else {
-        return Ok(());
-    };
-    let after_pieces = after_pieces.unwrap_or_default();
-    if before_pieces == after_pieces {
-        return Ok(());
+/// Where two pages first render differently.
+pub(crate) struct Spot {
+    /// The renderer, `None` for Jinja or an admonition's title, read alike by every one.
+    pub(crate) renderer: Option<Renderer>,
+    /// The line of the page before formatting.
+    pub(crate) line: usize,
+}
+
+/// A page read for the check. Each renderer parses it once, when it is first compared.
+pub(crate) struct Page {
+    /// Its text.
+    text: String,
+    /// Its tags, in page order, `None` when its Jinja is not read.
+    tags: Option<Vec<String>>,
+    /// What it holds, its containers lifted out.
+    document: Document,
+}
+
+impl Page {
+    /// Return the page `text`, its Jinja read in `dialect`, the containers `containers` reads
+    /// lifted out.
+    pub(crate) fn of(text: String, dialect: Option<&Dialect>, containers: Containers) -> Self {
+        Self {
+            tags: jinja::tags(&text, dialect),
+            document: Document::of(&Text::of(&text), containers, 0),
+            text,
+        }
     }
-    let index = before_pieces
-        .iter()
-        .zip(&after_pieces)
-        .position(|(left, right)| left != right)
-        .unwrap_or(before_pieces.len().min(after_pieces.len()));
-    let piece = before_pieces
-        .get(index)
-        .or(after_pieces.get(index))
-        .map_or("", String::as_str);
-    let line = before
-        .find(piece)
-        .map_or(1, |offset| before[..offset].matches('\n').count() + 1);
-    Err(Difference {
-        renderer: None,
-        line,
-        node: format!("Jinja `{}`", excerpt(piece)),
-    })
+
+    /// Return whether the page renders as `after` does under every `Renderer`; the first
+    /// difference when it does not, or the first container past `MAX_NESTING`.
+    pub(crate) fn compare(&self, after: &Self) -> Result<(), Refusal> {
+        self.compare_tags(after).map_err(Refusal::Render)?;
+        self.document
+            .mismatch(&after.document, 0)
+            .map_or(Ok(()), |mismatch| Err(mismatch.into()))
+    }
+
+    /// Return where the page first renders otherwise than `after`, `None` when it does not, or the
+    /// first container past `MAX_NESTING`: `compare` without the nodes read there, which it parses
+    /// both texts again to describe.
+    pub(crate) fn locate(&self, after: &Self) -> Result<Option<Spot>, Refusal> {
+        if let Err(difference) = self.compare_tags(after) {
+            return Ok(Some(Spot {
+                renderer: None,
+                line: difference.line,
+            }));
+        }
+        match self.document.mismatch(&after.document, 0) {
+            None => Ok(None),
+            Some(Mismatch::Node {
+                before,
+                renderer,
+                index,
+                ..
+            }) => Ok(Some(Spot {
+                renderer: Some(renderer),
+                line: before.line_of(renderer, index),
+            })),
+            Some(Mismatch::Title(admonition)) => Ok(Some(Spot {
+                renderer: None,
+                line: admonition.number,
+            })),
+            Some(nesting @ Mismatch::Nesting(_)) => Err(nesting.into()),
+        }
+    }
+
+    /// Return whether the page, whose Jinja is not read, renders as `after` does.
+    pub(crate) fn reads_as(&self, after: &Self) -> bool {
+        self.document.mismatch(&after.document, 0).is_none()
+    }
+
+    /// Return whether the Jinja of the page and of `after` is the same text, tag for tag.
+    fn compare_tags(&self, after: &Self) -> Result<(), Difference> {
+        let Some(before) = &self.tags else {
+            return Ok(());
+        };
+        let after = after.tags.as_deref().unwrap_or_default();
+        if before == after {
+            return Ok(());
+        }
+        let index = before
+            .iter()
+            .zip(after)
+            .position(|(left, right)| left != right)
+            .unwrap_or(before.len().min(after.len()));
+        let tag = before
+            .get(index)
+            .or(after.get(index))
+            .map_or("", String::as_str);
+        let line = self
+            .text
+            .find(tag)
+            .map_or(1, |offset| self.text[..offset].matches('\n').count() + 1);
+        Err(Difference {
+            renderer: None,
+            line,
+            node: format!("Jinja `{}`", excerpt(tag)),
+        })
+    }
+
+    /// Return the index of each block `renderer` reads otherwise in the page than in `after`, the
+    /// first lines of whose blocks, counted from 0, are at `starts` and at `after_starts`, block
+    /// for block.
+    pub(crate) fn differing(
+        &self,
+        after: &Self,
+        renderer: Renderer,
+        starts: &[usize],
+        after_starts: &[usize],
+    ) -> Vec<usize> {
+        let before = self.document.nodes_by_block(renderer, starts);
+        let after = after.document.nodes_by_block(renderer, after_starts);
+        let mut others = after.as_slice();
+        let mut found = Vec::new();
+        let mut take = |block: usize, nodes: &[(usize, Node)]| {
+            let end = others.partition_point(|&(other, _)| other <= block);
+            let (own, rest) = others.split_at(end);
+            others = rest;
+            let alike = own.len() == nodes.len()
+                && nodes
+                    .iter()
+                    .zip(own)
+                    .all(|((left, node), (right, other))| left == right && node.reads_as(*other));
+            if !alike {
+                found.push(block);
+            }
+        };
+        let mut nodes = before.as_slice();
+        while let Some(&(block, _)) = nodes.first() {
+            let end = nodes.partition_point(|&(other, _)| other <= block);
+            let (own, rest) = nodes.split_at(end);
+            take(block, own);
+            nodes = rest;
+        }
+        found
+    }
 }
 
 /// A text lifted from a page.
@@ -199,52 +311,160 @@ struct Lifted {
     body: Text,
 }
 
-/// Compare two texts, `depth` admonitions holding them: their admonitions lifted out, the rest
-/// under each renderer, then each pair of admonitions, title and body.
-fn compare_texts(
-    before: &Text,
-    after: &Text,
-    containers: Containers,
-    depth: usize,
-) -> Result<(), Refusal> {
-    let (outer_before, lifted_before) = lift(before, containers);
-    let (outer_after, lifted_after) = lift(after, containers);
-    for renderer in Renderer::ALL {
-        let options = renderer.options();
-        let tables = renderer != Renderer::CommonMark;
-        let (nodes_before, nodes_after) = (
-            nodes(&outer_before, &options, tables),
-            nodes(&outer_after, &options, tables),
-        );
-        if let Some((line, node)) = first_difference(&nodes_before, &nodes_after) {
-            return Err(Refusal::Render(Difference {
-                renderer: Some(renderer),
-                line: outer_before.number(line),
-                node,
-            }));
-        }
-    }
-    if depth == MAX_NESTING
-        && let Some(admonition) = lifted_before.first()
-    {
-        return Err(Refusal::Nesting {
-            line: admonition.number,
-        });
-    }
-    for (index, admonition) in lifted_before.iter().enumerate() {
-        let Some(other) = lifted_after.get(index) else {
-            break;
-        };
-        if admonition.title.trim() != other.title.trim() {
-            return Err(Refusal::Render(Difference {
+/// An admonition of a document.
+struct Admonition {
+    /// Its title line.
+    title: String,
+    /// The line number of its title line in the page.
+    number: usize,
+    /// Its body, `None` past `MAX_NESTING`.
+    body: Option<Document>,
+}
+
+/// What tells two documents apart.
+enum Mismatch<'a> {
+    /// A node.
+    Node {
+        /// The document, before formatting.
+        before: &'a Document,
+        /// The one after.
+        after: &'a Document,
+        /// The renderer that reads the node.
+        renderer: Renderer,
+        /// Its index among the nodes of both.
+        index: usize,
+    },
+    /// The title of this admonition, before formatting.
+    Title(&'a Admonition),
+    /// This admonition, past `MAX_NESTING`: it is not compared.
+    Nesting(&'a Admonition),
+}
+
+impl From<Mismatch<'_>> for Refusal {
+    fn from(mismatch: Mismatch) -> Self {
+        match mismatch {
+            Mismatch::Node {
+                before,
+                after,
+                renderer,
+                index,
+            } => Self::Render(before.difference(after, renderer, index)),
+            Mismatch::Title(admonition) => Self::Render(Difference {
                 renderer: None,
                 line: admonition.number,
                 node: format!("admonition title `{}`", excerpt(admonition.title.trim())),
-            }));
+            }),
+            Mismatch::Nesting(admonition) => Self::Nesting {
+                line: admonition.number,
+            },
         }
-        compare_texts(&admonition.body, &other.body, containers, depth + 1)?;
     }
-    Ok(())
+}
+
+/// A text without its admonitions, and each of them.
+struct Document {
+    /// The text, a line standing for each admonition.
+    outer: Text,
+    /// The nodes each renderer reads in it, in the order of `Renderer::ALL`, once it has.
+    nodes: [OnceCell<Vec<Node>>; Renderer::ALL.len()],
+    /// Its admonitions, in order.
+    admonitions: Vec<Admonition>,
+}
+
+impl Document {
+    /// Return the document of `text`, `depth` admonitions holding it, the containers `containers`
+    /// reads lifted out.
+    fn of(text: &Text, containers: Containers, depth: usize) -> Self {
+        let (outer, lifted) = lift(text, containers);
+        let admonitions = lifted.into_iter().map(|lifted| Admonition {
+            title: lifted.title,
+            number: lifted.number,
+            body: (depth < MAX_NESTING).then(|| Self::of(&lifted.body, containers, depth + 1)),
+        });
+        Self {
+            admonitions: admonitions.collect(),
+            outer,
+            nodes: Default::default(),
+        }
+    }
+
+    /// Return the nodes `renderer` reads in the text, its admonitions aside.
+    fn nodes(&self, renderer: Renderer) -> &[Node] {
+        self.nodes[renderer as usize].get_or_init(|| nodes(&self.outer, renderer, None).0)
+    }
+
+    /// Return what tells the document from `after`, `depth` admonitions holding both, `None` when
+    /// they render alike: their texts under each renderer, then each pair of admonitions, title and
+    /// body.
+    fn mismatch<'a>(&'a self, after: &'a Self, depth: usize) -> Option<Mismatch<'a>> {
+        for renderer in Renderer::ALL {
+            let index = first_difference(self.nodes(renderer), after.nodes(renderer));
+            if let Some(index) = index {
+                return Some(Mismatch::Node {
+                    before: self,
+                    after,
+                    renderer,
+                    index,
+                });
+            }
+        }
+        if depth == MAX_NESTING
+            && let Some(admonition) = self.admonitions.first()
+        {
+            return Some(Mismatch::Nesting(admonition));
+        }
+        let mut pairs = self.admonitions.iter().zip(&after.admonitions);
+        pairs.find_map(|(admonition, other)| {
+            if admonition.title.trim() != other.title.trim() {
+                return Some(Mismatch::Title(admonition));
+            }
+            let (body, other) = (admonition.body.as_ref()?, other.body.as_ref()?);
+            body.mismatch(other, depth + 1)
+        })
+    }
+
+    /// Return the line in the page of the node of `index` `renderer` reads, past them all the last
+    /// one's.
+    fn line_of(&self, renderer: Renderer, index: usize) -> usize {
+        let nodes = self.nodes(renderer);
+        let node = nodes.get(index).or(nodes.last());
+        self.outer.number(node.map_or(1, |node| node.line))
+    }
+
+    /// Return the difference `renderer` reads at the node of `index` in the document and in
+    /// `after`, each read again for the text of that node.
+    fn difference(&self, after: &Self, renderer: Renderer, index: usize) -> Difference {
+        let describe = |document: &Self| {
+            nodes(&document.outer, renderer, Some(index))
+                .1
+                .map_or("nothing".to_owned(), |text| excerpt(&text))
+        };
+        Difference {
+            renderer: Some(renderer),
+            line: self.line_of(renderer, index),
+            node: format!("`{}` becomes `{}`", describe(self), describe(after)),
+        }
+    }
+
+    /// Return the nodes `renderer` reads in the document, its admonitions' included, each with the
+    /// index of its block, by block: the first lines of the blocks of the page are at `starts`.
+    fn nodes_by_block(&self, renderer: Renderer, starts: &[usize]) -> Vec<(usize, Node)> {
+        let block = |number: usize| {
+            starts
+                .partition_point(|&start| start < number)
+                .saturating_sub(1)
+        };
+        let mut found = Vec::new();
+        let mut documents = vec![self];
+        while let Some(document) = documents.pop() {
+            let nodes = document.nodes(renderer).iter();
+            found.extend(nodes.map(|&node| (block(document.outer.number(node.line)), node)));
+            let bodies = document.admonitions.iter().rev();
+            documents.extend(bodies.filter_map(|admonition| admonition.body.as_ref()));
+        }
+        found.sort_by_key(|&(block, _)| block);
+        found
+    }
 }
 
 /// Return `text` with each admonition `containers` reads replaced by a line standing for it, and
@@ -305,32 +525,13 @@ fn lift(text: &Text, containers: Containers) -> (Text, Vec<Lifted>) {
     (outer, lifted)
 }
 
-/// Return the first node `before` and `after` differ at, its line in `before` and a description of
-/// it.
-fn first_difference(before: &[Node], after: &[Node]) -> Option<(usize, String)> {
-    let index = before
+/// Return the index of the first node `before` and `after` differ at.
+fn first_difference(before: &[Node], after: &[Node]) -> Option<usize> {
+    before
         .iter()
         .zip(after)
-        .position(|(left, right)| !left.reads_as(right));
-    let index = match index {
-        Some(index) => index,
-        None if before.len() == after.len() => return None,
-        None => before.len().min(after.len()),
-    };
-    let describe =
-        |node: Option<&Node>| node.map_or("nothing".to_owned(), |node| excerpt(&node.text));
-    let line = before
-        .get(index)
-        .or(before.last())
-        .map_or(1, |node| node.line);
-    Some((
-        line,
-        format!(
-            "`{}` becomes `{}`",
-            describe(before.get(index)),
-            describe(after.get(index))
-        ),
-    ))
+        .position(|(left, right)| !left.reads_as(*right))
+        .or_else(|| (before.len() != after.len()).then(|| before.len().min(after.len())))
 }
 
 /// Return `text` on one line, cut to `EXCERPT` characters.
@@ -343,12 +544,12 @@ fn excerpt(text: &str) -> String {
 }
 
 /// One node of a normalized document.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Node {
     /// Its line in the text parsed.
     line: usize,
-    /// What it reads as.
-    text: String,
+    /// The hash of what it reads as: the nodes of a page take a few bytes each, whatever they hold.
+    text: u64,
     /// For a list whose items each hold one paragraph, whether it is tight, which `text` leaves
     /// out.
     tight: Option<bool>,
@@ -357,19 +558,52 @@ struct Node {
 impl Node {
     /// Return whether the node, before formatting, reads as `after`: the same text, and a list of
     /// single paragraphs tight before still tight after.
-    fn reads_as(&self, after: &Self) -> bool {
+    fn reads_as(self, after: Self) -> bool {
         self.text == after.text && !(self.tight == Some(true) && after.tight == Some(false))
     }
 }
 
-/// Return the nodes of `text` parsed with `options`, in document order, normalized; without
-/// `tables`, the parser reads none, and a line of text that holds a `|` compares as table rows do.
-fn nodes(text: &Text, options: &Options, tables: bool) -> Vec<Node> {
+/// The nodes read so far in a text.
+struct Nodes {
+    /// The nodes.
+    list: Vec<Node>,
+    /// The index of the one whose text is kept.
+    wanted: Option<usize>,
+    /// The text of that one, once read.
+    text: Option<String>,
+}
+
+impl Nodes {
+    /// Add the node reading as `text` at `line`, a list of single paragraphs when `tight` says how
+    /// it is spaced.
+    fn push(&mut self, line: usize, text: String, tight: Option<bool>) {
+        let mut hasher = DefaultHasher::new();
+        text.hash(&mut hasher);
+        if self.wanted == Some(self.list.len()) {
+            self.text = Some(text);
+        }
+        self.list.push(Node {
+            line,
+            text: hasher.finish(),
+            tight,
+        });
+    }
+}
+
+/// Return the nodes `renderer` reads in `text`, in document order, normalized, and the text of the
+/// one at `wanted`. CommonMark reads no table: a line of text that holds a `|` then compares as
+/// table rows do.
+fn nodes(text: &Text, renderer: Renderer, wanted: Option<usize>) -> (Vec<Node>, Option<String>) {
+    let tables = renderer != Renderer::CommonMark;
     let arena = Arena::new();
     let mut source = text.lines.join("\n");
     source.push('\n');
-    let root = parse_document(&arena, &source, options);
-    let mut nodes = Vec::new();
+    let root = parse_document(&arena, &source, &renderer.options());
+    let mut nodes = Nodes {
+        list: Vec::new(),
+        wanted,
+        text: None,
+    };
     // The blocks still to visit, last first, and for a block whose children are visited, its line
     // and the node count before them, which an "end of block" node closes.
     let mut stack: Vec<Visit> = root.reverse_children().map(Visit::Enter).collect();
@@ -380,7 +614,7 @@ fn nodes(text: &Text, options: &Options, tables: bool) -> Vec<Node> {
                 if let Some(line) = block(node, tables, &mut place, &mut nodes) {
                     stack.push(Visit::Close {
                         line,
-                        start: nodes.len(),
+                        start: nodes.list.len(),
                         elements: place.depth(),
                     });
                     stack.extend(node.reverse_children().map(Visit::Enter));
@@ -392,17 +626,13 @@ fn nodes(text: &Text, options: &Options, tables: bool) -> Vec<Node> {
                 elements,
             } => {
                 place.leave(elements);
-                if nodes.len() > start {
-                    nodes.push(Node {
-                        line,
-                        text: "end of block".to_owned(),
-                        tight: None,
-                    });
+                if nodes.list.len() > start {
+                    nodes.push(line, "end of block".to_owned(), None);
                 }
             }
         }
     }
-    nodes
+    (nodes.list, nodes.text)
 }
 
 /// A step of the walk over a document's blocks, which a page nested deep cannot overflow.
@@ -430,7 +660,7 @@ fn block<'a>(
     node: &'a AstNode<'a>,
     tables: bool,
     place: &mut Place,
-    nodes: &mut Vec<Node>,
+    nodes: &mut Nodes,
 ) -> Option<usize> {
     let data = node.data();
     let line = data.sourcepos.start.line;
@@ -476,7 +706,7 @@ fn block<'a>(
         NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::TableCell
     );
     drop(data);
-    nodes.push(Node { line, text, tight });
+    nodes.push(line, text, tight);
     (!leaf).then_some(line)
 }
 

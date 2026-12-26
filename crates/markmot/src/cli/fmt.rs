@@ -12,7 +12,7 @@ use super::config::{Choices, Layouts};
 use super::pages;
 use super::replace::{Outcome, replace};
 use super::{FAILURE, SUCCESS, USAGE};
-use crate::{Refusal, format};
+use crate::{Formatted, Refusal, format_page};
 
 /// The path standing for the standard input.
 const STANDARD_INPUT: &str = "-";
@@ -106,8 +106,8 @@ fn format_standard_input(arguments: &Arguments) -> Result<u8, String> {
     let (settings, flavor) = Layouts::new(arguments.choices)
         .of(&folder, &folder)
         .map_err(|broken| broken.to_string())?;
-    let formatted = match format(&text, &settings, &flavor) {
-        Ok(formatted) => formatted,
+    let formatted = match format_page(&text, &settings, &flavor) {
+        Ok(formatted) => text_of(name, formatted),
         Err(refusal) => {
             warn(&describe(name, &refusal));
             return Ok(FAILURE);
@@ -161,8 +161,8 @@ fn format_pages(arguments: &Arguments) -> Result<u8, String> {
                     continue;
                 }
             };
-            let formatted = match format(&text, &settings, &flavor) {
-                Ok(formatted) => formatted,
+            let formatted = match format_page(&text, &settings, &flavor) {
+                Ok(formatted) => text_of(&name, formatted),
                 Err(refusal) => {
                     warn(&describe(&name, &refusal));
                     tally.refused += 1;
@@ -201,15 +201,36 @@ fn format_pages(arguments: &Arguments) -> Result<u8, String> {
     Ok(tally.exit_code(dry))
 }
 
+/// Return the text of `formatted`, the page `name`, once a warning names the blocks it keeps as
+/// written, when there are any: the line of the first one, and how many.
+fn text_of(name: &str, formatted: Formatted) -> String {
+    let count = formatted.kept.len();
+    if let Some(first) = formatted.kept.first() {
+        let line = first.start();
+        let (blocks, them) = if count == 1 {
+            ("1 block".to_owned(), "it")
+        } else {
+            (format!("{count} blocks"), "them")
+        };
+        warn(&format!(
+            "{name}:{line}: {blocks} left as written: formatting {them} would change the render"
+        ));
+    }
+    formatted.text
+}
+
 /// Return the warning of the page `name` left as written for `refusal`.
 fn describe(name: &str, refusal: &Refusal) -> String {
     let line = refusal
         .line()
         .map_or_else(String::new, |line| format!(":{line}"));
-    let cause = refusal
-        .source()
-        .map_or_else(String::new, |cause| format!(": {cause}"));
-    format!("{name}{line}: {refusal}{cause}; left as written")
+    let mut causes = String::new();
+    let mut cause = refusal.source();
+    while let Some(error) = cause {
+        causes = format!("{causes}: {error}");
+        cause = error.source();
+    }
+    format!("{name}{line}: {refusal}{causes}; left as written")
 }
 
 /// Return the unified diff of the page `name`.

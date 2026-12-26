@@ -1,0 +1,24 @@
+# How `scripts/licences.py` has cargo-about read the licences of the crates linked.
+
+# In the order one of several is chosen.
+accepted = [
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# Its licence file, whose name cargo-about does not look for, holds those of what it derives from.
+[comrak.clarify]
+license = "BSD-2-Clause"
+
+[[comrak.clarify.files]]
+path = "COPYING"
+license = "BSD-2-Clause"
+checksum = "27293e2353ce5d83e07331ffc423051908b062787d148193b8927d50d9873bd5"

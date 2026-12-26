@@ -289,12 +289,12 @@ fn merged(parent: Node, child: Node) -> Node {
 }
 
 /// Return whether `settings`, those of a plugin, leave it out: MkDocs runs a plugin whose `enabled`
-/// is not `false`. One the environment sets may run.
+/// is not `false`. One the environment sets, without a default, may run.
 fn is_disabled(settings: &Node) -> bool {
     settings
         .value()
         .ok()
-        .and_then(|settings| settings.get("enabled")?.as_boolean())
+        .and_then(|settings| settings.get("enabled")?.value().ok()?.as_boolean())
         .is_some_and(|enabled| !enabled)
 }
 
@@ -577,9 +577,10 @@ mod tests {
             Flavor::from_mkdocs(&config).unwrap().jinja.is_some()
         };
         assert!(!reads("{enabled: false, j2_variable_start_string: '{%'}"));
+        assert!(!reads("{enabled: !ENV [CI, false]}"));
         for settings in [
             "{enabled: true}",
-            "{enabled: !ENV [CI, false]}",
+            "{enabled: !ENV [CI, true]}",
             "{enabled: !ENV CI}",
         ] {
             assert!(reads(settings), "{settings}");
