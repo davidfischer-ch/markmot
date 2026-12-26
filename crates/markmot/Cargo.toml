@@ -46,6 +46,10 @@ name = "cli"
 required-features = ["cli"]
 
 [[test]]
+name = "server"
+required-features = ["cli"]
+
+[[test]]
 name = "fixtures"
 harness = false
 

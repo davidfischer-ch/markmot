@@ -127,6 +127,13 @@ them. In Cursor and opencode, the page is only formatted.
 opencode, and for pre-commit, GitHub Actions and GitLab CI.
 
 
+## Use it in your editor
+
+`markmot server` formats the page open in your editor, and shows its mistakes as you type.
+[Editors] has the settings to copy for Neovim, Helix, Sublime Text and Zed. The extension for VS
+Code is being written.
+
+
 ## MkDocs
 
 markmot reads your `mkdocs.yml` to find out which extensions your site uses. It supports
@@ -208,6 +215,7 @@ markmot is built with.
 
 [Apache 2.0]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-APACHE
 [Contributing]: https://github.com/davidfischer-ch/markmot/blob/main/CONTRIBUTING.md
+[Editors]: https://github.com/davidfischer-ch/markmot/blob/main/docs/editors.md
 [Find mistakes]: https://github.com/davidfischer-ch/markmot/blob/main/docs/check.md
 [MIT]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-MIT
 [Run markmot automatically]: https://github.com/davidfischer-ch/markmot/blob/main/docs/automate.md

@@ -4,7 +4,8 @@
 //! page would change under `--check` or `--diff`, the page of the standard input cannot be
 //! formatted, a page changed on disk meanwhile, or a page has a mistake. 2: a file or a folder
 //! cannot be read or written, a setting or an argument is wrong, or the command stopped on a panic.
-//! `markmot hook` has its own exit codes, which the agent's tool reads.
+//! `markmot hook` has its own exit codes, which the agent's tool reads, and `markmot server` those
+//! of the Language Server Protocol.
 
 use std::ffi::OsString;
 use std::panic::{self, AssertUnwindSafe};
@@ -24,6 +25,7 @@ mod inputs;
 mod output;
 mod pages;
 mod replace;
+mod server;
 
 /// The exit code of a run that did what it was asked.
 const SUCCESS: u8 = 0;
@@ -53,6 +55,13 @@ enum Command {
     /// Format the page an AI agent has just edited, and report its mistakes to the agent. The agent's
     /// tool runs this command, and sends JSON on the standard input.
     Hook,
+    /// Format and check the pages open in an editor. The editor runs this command, and exchanges
+    /// messages with it on the standard input and output.
+    Server {
+        /// Nothing: several editors add this argument by themselves.
+        #[arg(long, hide = true)]
+        stdio: bool,
+    },
 }
 
 /// Run the command line `arguments`, the name of the command first, and return its exit code. What
@@ -84,6 +93,7 @@ fn run_unguarded(arguments: impl IntoIterator<Item = impl Into<OsString> + Clone
             Command::Check(arguments) => check::run(&arguments),
             Command::Explain(arguments) => explain::run(&arguments),
             Command::Hook => hook::run(),
+            Command::Server { stdio: _ } => server::run(),
         },
         Err(error) => {
             // Nothing is left to report on once the standard error is closed.

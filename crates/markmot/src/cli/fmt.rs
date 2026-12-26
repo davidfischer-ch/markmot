@@ -160,21 +160,27 @@ fn format_one(input: &Input, arguments: &Arguments, tally: &mut Tally) -> Result
 }
 
 /// Return the text of `formatted`, the page `name`, once a warning names the blocks it keeps as
-/// written, when there are any: the line of the first one, and how many.
+/// written, when there are any.
 fn text_of(name: &str, formatted: Formatted) -> String {
-    let count = formatted.kept.len();
-    if let Some(first) = formatted.kept.first() {
-        let line = first.start();
-        let (blocks, them) = if count == 1 {
-            ("1 block".to_owned(), "it")
-        } else {
-            (format!("{count} blocks"), "them")
-        };
-        warn(&format!(
-            "{name}:{line}: {blocks} left as written: formatting {them} would change the render"
-        ));
+    if let Some(warning) = kept(name, &formatted) {
+        warn(&warning);
     }
     formatted.text
+}
+
+/// Return the warning of the blocks `formatted`, the page `name`, keeps as written, `None` when
+/// there are none: the line of the first one, and how many.
+pub(super) fn kept(name: &str, formatted: &Formatted) -> Option<String> {
+    let count = formatted.kept.len();
+    let line = formatted.kept.first()?.start();
+    let (blocks, them) = if count == 1 {
+        ("1 block".to_owned(), "it")
+    } else {
+        (format!("{count} blocks"), "them")
+    };
+    Some(format!(
+        "{name}:{line}: {blocks} left as written: formatting {them} would change the render"
+    ))
 }
 
 /// Return the warning of the page `name` that another program changed.

@@ -13,6 +13,9 @@ The first version.
 * The command `markmot hook` formats the page an AI agent has just edited, and reports the mistakes
   that are left to the agent. It supports Claude Code, Codex and Gemini CLI. In Cursor, it only
   formats.
+* The command `markmot server` is a language server. It formats the page open in your editor, and
+  shows its mistakes as you type. `docs/editors.md` has the settings for Neovim, Helix, Sublime Text
+  and Zed.
 * A `[check]` table in the settings file turns checks on and off. A comment such as
   `<!-- markmot-ignore image-description -->` leaves a check out for the next block.
 * Each page is compared before and after, as CommonMark, GitHub and GitLab read it.

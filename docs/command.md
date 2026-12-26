@@ -1,7 +1,8 @@
 # The command
 
-This page is about `markmot fmt`, and [`markmot hook`](#markmot-hook) at the end.
-[Find mistakes](check.md) covers `markmot check`, which reads the same files and the same settings.
+This page is about `markmot fmt`. [`markmot hook`](#markmot-hook) and
+[`markmot server`](#markmot-server) are at the end. [Find mistakes](check.md) covers
+`markmot check`, which reads the same files and the same settings.
 
 
 ## Exit codes
@@ -125,3 +126,18 @@ a Jinja tag that is never closed.
 The exit code is 1, with one line on the standard error, when the JSON cannot be understood.
 In Cursor, it is also 1 when a setting is wrong, or when the page cannot be read or written.
 The other tools give that error to the agent, in the same way as a mistake.
+
+
+## `markmot server`
+
+An editor runs this command, to format your pages and to show their mistakes as you type.
+[Use markmot in your editor](editors.md) has the settings to copy.
+
+It is a language server: it reads messages on the standard input, and writes its answers on the
+standard output. Do not run it yourself in a terminal.
+
+| Code | Meaning                                             |
+|------|-----------------------------------------------------|
+| 0    | The editor stopped the server                       |
+| 1    | The editor closed without stopping the server       |
+| 1    | The editor sent a message whose end cannot be found |

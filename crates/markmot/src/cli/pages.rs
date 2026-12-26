@@ -19,7 +19,7 @@ const SKIPPED: [&str; 7] = [
 /// The extensions of a page.
 const EXTENSIONS: [&str; 2] = ["md", "markdown"];
 /// The bytes a file holds at most.
-const LIMIT: u64 = 16 << 20;
+pub(crate) const LIMIT: u64 = 16 << 20;
 
 /// What a walk found.
 #[derive(Debug, Default)]
