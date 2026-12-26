@@ -56,6 +56,10 @@ missing_panics_doc = "allow"
 [profile.dev]
 debug = "line-tables-only"
 
+# Every dependency is optimized, to shorten the tests.
+[profile.dev.package."*"]
+opt-level = 2
+
 # The Python wheel: a panic has to unwind to be caught, whatever the command's own profile sets.
 [profile.wheel]
 inherits = "release"

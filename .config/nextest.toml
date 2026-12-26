@@ -4,3 +4,8 @@ fail-fast = false
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# The tests of how long a page takes: each has the machine to itself.
+[[profile.ci.overrides]]
+filter = 'test(quickly)'
+threads-required = 'num-test-threads'
