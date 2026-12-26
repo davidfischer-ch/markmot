@@ -219,8 +219,8 @@ Each figure is the median time of a call of `markmot.format` with its defaults, 
 their braces, repeated to the size. Typed by hand, its lists open on `-`, which is written `*`.
 
 No text is refused for its size: a site sets the largest it accepts, and checks it before the call.
-1 MB is a fair bound. On that processor, the slowest of twenty-one texts of that size, most of them
-written to be slow, took 2.4 s and the largest took 460 MB of memory. The work has a bound: a text
+1 MB is a fair bound. On that processor, the slowest of some thirty texts of that size, most of them
+written to be slow, took 3.4 s and the largest took 460 MB of memory. The work has a bound: a text
 the formatter and the check would read over 32 times is refused. The text returned is at most ten
 times as long as the one given, and 64 kB more: a longer one is refused.
 
@@ -273,6 +273,12 @@ What markmot adds is narrow: it checks each page against three renderers rather 
 the Jinja of mkdocs-macros.
 
 
+## Contributing
+
+[CONTRIBUTING.md] covers how to report a page and to test a change, and [SECURITY.md] where to write
+about a text that ends the process or takes it too long.
+
+
 ## Licence
 
 [MIT] or [Apache 2.0], as you choose.
@@ -292,5 +298,7 @@ python scripts/licences.py --check    # exit with 1 when it is behind Cargo.lock
 <!-- TODO: the address of the public repository, the one `Cargo.toml` holds. -->
 
 [Apache 2.0]: https://example.org/markmot/blob/main/LICENSE-APACHE
+[CONTRIBUTING.md]: https://example.org/markmot/blob/main/CONTRIBUTING.md
 [MIT]: https://example.org/markmot/blob/main/LICENSE-MIT
+[SECURITY.md]: https://example.org/markmot/blob/main/SECURITY.md
 [The style]: https://example.org/markmot/blob/main/docs/style.md

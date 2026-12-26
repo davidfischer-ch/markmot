@@ -220,10 +220,15 @@ impl Page {
             .get(index)
             .or(after.get(index))
             .map_or("", String::as_str);
-        let line = self
-            .text
-            .find(tag)
-            .map_or(1, |offset| self.text[..offset].matches('\n').count() + 1);
+        // The same tag may stand several times above: each is looked for past the one before it.
+        let (_, mut offset) = jinja::front_matter(&self.text);
+        for above in &before[..index.min(before.len())] {
+            if let Some(found) = self.text[offset..].find(above.as_str()) {
+                offset += found + above.len();
+            }
+        }
+        offset += self.text[offset..].find(tag).unwrap_or(0);
+        let line = self.text[..offset].matches('\n').count() + 1;
         Err(Difference {
             renderer: None,
             line,
@@ -1054,6 +1059,18 @@ mod tests {
     fn a_jinja_tag_compares_as_its_exact_text() {
         assert!(same("a {{ x }}\nb\n", "a {{ x }} b\n"));
         assert!(!same("a {{ x  }} b\n", "a {{ x }} b\n"));
+    }
+
+    #[test]
+    fn a_tag_that_differs_is_found_past_the_same_one_above_it() {
+        let page =
+            |tag: &str| format!("---\nb: '{{{{ y }}}}'\n---\n\n{{{{ x }}}}\n\n{{{{ {tag} }}}}\n");
+        let (before, after) = (page("x"), page("y"));
+        let result = compare(&before, &after, Some(&Dialect::default()), Containers::ALL);
+        let Err(Refusal::Render(difference)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(difference.line, 7);
     }
 
     #[test]

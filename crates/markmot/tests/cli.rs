@@ -15,7 +15,7 @@ const UNFORMATTED: &str = "a   b\n";
 const FORMATTED: &str = "a b\n";
 
 /// Return a page whose render would change in more places than the formatter keeps as written: a
-/// list under a line of text, its last paragraph two spaces in.
+/// quote, a tag alone on the line under it, and a heading.
 fn refused() -> String {
     "> a\n<br>\n# B\n".repeat(400)
 }

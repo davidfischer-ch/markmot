@@ -96,7 +96,7 @@ would change ([The render check](#the-render-check)): the rest of the page is fo
 ## Kept whole
 
 * **Front matter** in YAML (`---`), TOML (`+++`) or JSON (`;;;`), when it opens the page, with the
-  text right under it, up to a blank line.
+  text right under it, up to a blank line. A heading right under it is formatted.
 * **A block opening on `:::`**: a container up to the `:::` that closes it, or an identifier
   mkdocstrings documents, with its indented options.
 * **A block opening on `///`**, as `pymdownx.blocks` reads one, up to the `///` that closes it.
@@ -229,7 +229,9 @@ with MiniJinja's lexer.
 
 A page is written once it is found to render the same before and after. Each block that would not is
 kept as written, with the two beside it and the blank lines between them, and the rest of the page
-is written and checked again. The command names such a page, and its exit code is that of any other:
+is written and checked again. Where that is not enough, more of the blocks around it are kept at
+each of the tries that follow. The command names such a page, and its exit code is that of any
+other:
 
 ```text
 markmot: docs/a.md:12: 2 blocks left as written: formatting them would change the render

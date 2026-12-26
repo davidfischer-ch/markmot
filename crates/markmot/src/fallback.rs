@@ -23,7 +23,7 @@ const MAX_TRIES: u32 = 4;
 /// The times more blocks of a run are held than at the try before.
 const TRY_GROWTH: usize = 64;
 /// The times more blocks are held around those of a try that failed.
-const HELD_GROWTH: usize = 4;
+const HELD_GROWTH: usize = 8;
 /// The passes a page takes at most to come out as a formatted page does.
 const MAX_PASSES: usize = 4;
 /// The times a page holding some blocks is formatted at most, each time from the text before.
@@ -146,7 +146,7 @@ impl<'a> Run<'a> {
             let lines = differing(&before, &after, &settled, &spot, attempt);
             if attempt == MAX_TRIES
                 || self.work > self.most
-                || !held.widen(&lines, HELD_GROWTH.pow(attempt))
+                || !held.widen(&lines, HELD_GROWTH.pow(attempt.saturating_sub(1)))
             {
                 break;
             }
@@ -302,22 +302,20 @@ impl Held {
         let (known, new): (Vec<usize>, Vec<usize>) =
             blocks.into_iter().partition(|&block| self.holds(block));
         let mut more = !new.is_empty();
+        // A run several of the lines are in widens once, however many they are.
+        let mut runs: Vec<RangeInclusive<usize>> = Vec::new();
         for block in known {
-            let (mut first, mut last) = (block, block);
-            while first > 0 && self.holds(first) {
-                first -= 1;
+            if runs.last().is_none_or(|run| *run.end() < block) {
+                runs.push(self.run_around(block));
             }
-            while last < last_block && self.holds(last) {
-                last += 1;
-            }
-            // An element never closed holds the blank lines the page ends on.
-            let ended = last == last_block && self.holds(last);
-            first = first.saturating_sub(reach - 1);
-            last = last_block.min(last + reach - 1);
-            for index in first..=last {
+        }
+        for run in runs {
+            let (first, last) = (run.start().saturating_sub(reach), run.end() + reach);
+            for index in first..=last.min(last_block) {
                 more |= self.hold_beside(index);
             }
-            if ended && !self.to_end {
+            // An element never closed holds the blank lines the page ends on.
+            if last >= last_block && !self.to_end {
                 self.to_end = true;
                 more = true;
             }
@@ -328,6 +326,23 @@ impl Held {
             self.fates[block] = Fate::Found;
         }
         more
+    }
+
+    /// Return the run of held blocks the one at `index` is in.
+    fn run_around(&self, index: usize) -> RangeInclusive<usize> {
+        let mut first = index;
+        while first > 0 && self.holds(first - 1) {
+            first -= 1;
+        }
+        let mut last = index;
+        while self
+            .fates
+            .get(last + 1)
+            .is_some_and(|&fate| fate != Fate::Written)
+        {
+            last += 1;
+        }
+        first..=last
     }
 
     /// Hold the block at `index`, and return whether it was not.
@@ -392,6 +407,17 @@ mod tests {
     }
 
     #[test]
+    fn an_element_closed_far_below_or_never_is_kept_whole() {
+        let paragraphs = "p   q\n\n".repeat(23);
+        for end in ["$$\n", "\n\n"] {
+            let page = format!("a   b\n\n * b\n  $$\n\n{paragraphs}{end}");
+            let once = formatted(&page);
+            assert_eq!(once.kept.len(), 1, "{end:?}");
+            assert_eq!(formatted(&once.text).text, once.text);
+        }
+    }
+
+    #[test]
     fn a_page_of_many_such_blocks_keeps_each_at_one_try() {
         let part = " * b\n  ***\n\n e   f\n\nc   d\n\n";
         let page = part.repeat(200) + " * b\n  ***\n";
@@ -445,11 +471,18 @@ mod tests {
         assert!(held.widen(&[4], 1));
         assert!(held.ranges().iter().eq([&(2..8)]));
         assert!(held.widen(&[5], 1));
-        assert!(held.ranges().iter().eq([&(0..10)]));
-        assert!(held.widen(&[5], 1));
         assert!(held.ranges().iter().eq([&(0..12)]));
         assert!(!held.widen(&[5], 1));
         assert!(held.found().iter().eq([&(5..=6)]));
         assert!(!Held::new(Vec::new(), 0).widen(&[0], 1));
+    }
+
+    #[test]
+    fn a_run_several_lines_are_in_grows_once() {
+        let mut held = Held::new((0..20).map(|line| line..line + 1).collect(), 20);
+        assert!(held.widen(&[8, 9, 10], 1));
+        assert!(held.ranges().iter().eq([&(7..12)]));
+        assert!(held.widen(&[8, 9, 10], 1));
+        assert!(held.ranges().iter().eq([&(6..13)]));
     }
 }

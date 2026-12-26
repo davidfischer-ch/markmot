@@ -523,7 +523,7 @@ fn line_ranges(text: &str) -> Vec<Range<usize>> {
 
 /// Return the front matter's YAML, when `text` opens on one, and the byte offset its body starts
 /// at, as MkDocs reads it: a `---` line first, up to the next `---` or `...` line.
-fn front_matter(text: &str) -> (Option<&str>, usize) {
+pub(crate) fn front_matter(text: &str) -> (Option<&str>, usize) {
     let mut lines = text.split_inclusive('\n');
     let is_rule = |line: &str| matches!(line.trim_end(), "---" | "...");
     if lines.next().is_none_or(|line| line.trim_end() != "---") {
