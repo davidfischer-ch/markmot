@@ -10,8 +10,9 @@ childProcess.spawn = ((...parameters: Parameters<typeof spawn>) => {
   const child = spawn(...parameters)
   if (child.spawnargs[1] === 'server' && child.spawnargs.length === 2) {
     started.push(child)
-    listener?.()
+    const run = listener
     listener = undefined
+    run?.()
   }
   return child
 }) as typeof spawn

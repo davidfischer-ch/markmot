@@ -91,6 +91,23 @@ describe('a message', () => {
   })
 })
 
+describe('the server', () => {
+  it('is started again after a crash, even if a message was being sent to it', async () => {
+    const { document } = await openPage('sending.md', WRONG)
+    await eventually(() => mistakes(document), MISTAKE)
+    const crashed = servers()
+    // The pipe breaks before the client knows that the server is gone.
+    crashed[0]?.stdin?.destroy(new Error('write EPIPE'))
+    await until(() => {
+      assert.equal(servers().length, 1)
+      assert.notEqual(servers()[0], crashed[0])
+    })
+    await eventually(() => mistakes(document), MISTAKE)
+    assert.doesNotMatch(await messages(), /EPIPE/)
+    await vscode.commands.executeCommand('notifications.clearAll')
+  })
+})
+
 describe('the commands', () => {
   it('restart the server', async () => {
     const { document } = await openPage('restart.md', WRONG)
@@ -116,6 +133,22 @@ describe('the commands', () => {
     await eventually(() => mistakes(document), MISTAKE)
     const restarted = new Promise<void>((resolve, reject) => {
       onNextServer(() => {
+        vscode.commands.executeCommand('markmot.restart').then(() => { resolve() }, reject)
+      })
+    })
+    servers()[0]?.kill()
+    await restarted
+    await eventually(() => mistakes(document), MISTAKE)
+    assert.equal(servers().length, 1)
+    await vscode.commands.executeCommand('notifications.clearAll')
+  })
+
+  it('leave one server, when the one that starts after a crash dies too', async () => {
+    const { document } = await openPage('crashes.md', WRONG)
+    await eventually(() => mistakes(document), MISTAKE)
+    const restarted = new Promise<void>((resolve, reject) => {
+      onNextServer(() => {
+        servers().at(-1)?.kill()
         vscode.commands.executeCommand('markmot.restart').then(() => { resolve() }, reject)
       })
     })

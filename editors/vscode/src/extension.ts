@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import * as vscode from 'vscode'
-import { LanguageClient, State } from 'vscode-languageclient/node'
+import { ErrorAction, LanguageClient, State } from 'vscode-languageclient/node'
 
 const INSTALLATION_PAGE = 'https://github.com/davidfischer-ch/markmot#install'
 /** How long the program may take to print its help, in milliseconds. */
@@ -46,18 +46,35 @@ async function start(extensionPath: string, output: vscode.LogOutputChannel): Pr
     const program = await findProgram(extensionPath)
     await checkProgram(program)
     output.info(`Running ${program} server`)
-    client = new LanguageClient('markmot', 'markmot', { command: program, args: ['server'] }, {
-      documentSelector: [
-        { language: 'markdown', scheme: 'file' },
-        { language: 'markdown', scheme: 'untitled' },
-      ],
-      outputChannel: output,
-    })
+    client = createClient(program, output)
     await client.start()
   } catch (error) {
     output.error(error instanceof Error ? error : String(error))
     void showFailure(error instanceof Error ? error.message : String(error), output)
   }
+}
+
+function createClient(program: string, output: vscode.LogOutputChannel): LanguageClient {
+  const created: LanguageClient = new LanguageClient(
+    'markmot',
+    'markmot',
+    { command: program, args: ['server'] },
+    {
+      documentSelector: [
+        { language: 'markdown', scheme: 'file' },
+        { language: 'markdown', scheme: 'untitled' },
+      ],
+      errorHandler: {
+        // A write fails when the server has just crashed. The default answer is to stop for good,
+        // before `closed` can start the server again.
+        error: () => ({ action: ErrorAction.Continue, handled: true }),
+        closed: () => standard.closed(),
+      },
+      outputChannel: output,
+    },
+  )
+  const standard = created.createDefaultErrorHandler()
+  return created
 }
 
 async function stop(output?: vscode.LogOutputChannel): Promise<void> {

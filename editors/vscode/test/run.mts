@@ -35,7 +35,16 @@ try {
   await runSuite('trusted', readmeSettings())
   await runSuite('restricted', { 'markmot.path': path.join(work, 'nothing') })
 } finally {
-  rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+  removeWork()
+}
+
+/** On Windows, a process of VS Code can hold a file after its window. Its folder may stay. */
+function removeWork(): void {
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5 })
+  } catch (error) {
+    console.warn(`The folder ${work} is still there: ${String(error)}`)
+  }
 }
 
 /** Run the tests `suite` in a window open on a folder that has the settings `settings`. */
@@ -75,7 +84,7 @@ async function runSuite(suite: string, settings: object): Promise<void> {
 /** Return the settings that the README gives to copy. */
 function readmeSettings(): object {
   const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8')
-  const block = /```json\n(.*?)```/s.exec(readme)?.[1]
+  const block = /```json\r?\n(.*?)```/s.exec(readme)?.[1]
   if (block === undefined) throw new Error('README.md has no settings')
   return JSON.parse(block) as object
 }
