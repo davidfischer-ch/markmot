@@ -95,6 +95,16 @@ pub(crate) fn folder_of(path: &Path) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// Return `path` as a message shows it, without the `\\?\` Windows puts before a resolved path.
+/// A network path keeps it.
+pub(crate) fn shown(path: &Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if cfg!(windows) && !rest.starts_with(r"UNC\") => rest.to_owned(),
+        _ => text,
+    }
+}
+
 /// Return the text of the regular file at `path`.
 pub(crate) fn read(path: &Path) -> io::Result<String> {
     let file = open(path)?;
@@ -142,4 +152,25 @@ fn read_capped(source: impl Read) -> io::Result<String> {
     }
     String::from_utf8(bytes)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8 text"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_shows_a_path_without_the_prefix_of_windows() {
+        let drive = if cfg!(windows) {
+            r"C:\docs\a.md"
+        } else {
+            r"\\?\C:\docs\a.md"
+        };
+        for (path, expected) in [
+            ("docs/a.md", "docs/a.md"),
+            (r"\\?\C:\docs\a.md", drive),
+            (r"\\?\UNC\host\docs\a.md", r"\\?\UNC\host\docs\a.md"),
+        ] {
+            assert_eq!(shown(Path::new(path)), expected);
+        }
+    }
 }

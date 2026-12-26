@@ -10,10 +10,17 @@ import sys
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 import markmot
 
 #: The command, beside the interpreter the wheel is installed for.
 COMMAND: Final[Path] = Path(sys.executable).with_name('markmot')
+
+NEEDS_SIGINT: Final[pytest.MarkDecorator] = pytest.mark.skipif(
+    sys.platform == 'win32',
+    reason='Windows sends no SIGINT to a process',
+)
 
 
 def run(
@@ -46,7 +53,9 @@ def test_the_command_formats_a_page_of_the_standard_input(tmp_path: Path) -> Non
 
 def test_the_command_ends_on_the_exit_codes_of_the_crate(tmp_path: Path) -> None:
     """0, 1 and 2 mean what `docs/command.md` lists, for a wrong argument too."""
-    page = tmp_path / os.fsdecode(b'caf\xe9.md')
+    # Linux names a file in any bytes, macOS and Windows in Unicode alone.
+    name = os.fsdecode(b'caf\xe9.md') if sys.platform == 'linux' else 'caf\xe9.md'
+    page = tmp_path / name
     page.write_text('- a\n')
     assert run('fmt', '--check', os.fsencode(page)).returncode == 1
     assert run('fmt', os.fsencode(page)).returncode == 0
@@ -71,11 +80,13 @@ def interrupt(command: list[str | Path]) -> int:
         return process.wait(timeout=30)
 
 
+@NEEDS_SIGINT
 def test_an_interrupt_ends_the_command_at_once() -> None:
     """Python alone would wait for the end of the run."""
     assert interrupt([COMMAND, 'fmt', '-']) == -signal.SIGINT
 
 
+@NEEDS_SIGINT
 def test_an_interrupt_the_caller_ignores_stays_ignored() -> None:
     """A shell starts its background jobs so: an interrupt meant for another leaves them."""
     assert interrupt(['sh', '-c', 'trap "" INT; exec "$0" fmt -', COMMAND]) == 0

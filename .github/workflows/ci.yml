@@ -1,0 +1,54 @@
+# The checks of each push to main and of each pull request, with the tests on three systems.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:  # The release waits for these checks.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037  # v2.91.10
+        with:
+          tool: cargo-deny
+      - run: cargo +1.100.1 fmt --check
+      - run: cargo +1.100.1 clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo +1.100.1 test --doc --locked
+      - run: cargo deny check
+      - run: cargo +1.100.1 run --quiet --locked -p markmot -- fmt --diff docs *.md
+
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
+    steps:
+      # The fixtures compare bytes: Git writes no carriage return in them.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # The oldest version the crate promises.
+      - run: rustup toolchain install 1.97 --profile minimal
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037  # v2.91.10
+        with:
+          tool: cargo-nextest
+      - run: cargo +1.97 nextest run --workspace --locked --profile ci

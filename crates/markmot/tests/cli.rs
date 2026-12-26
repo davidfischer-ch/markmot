@@ -462,6 +462,12 @@ fn a_page_holding_too_many_tags_that_are_no_jinja_is_left_as_written() {
 fn a_settings_file_that_is_not_one_of_the_repository_is_an_error() {
     use std::os::unix::fs::symlink;
 
+    // A file outside the repository: on Linux, the one holding the variables of the process.
+    let environment = if cfg!(target_os = "linux") {
+        "/proc/self/environ"
+    } else {
+        "/etc/hosts"
+    };
     let outside = folder("settings-outside");
     file(&outside, "secret", "TOKEN=hunter2\n");
     for name in [
@@ -472,7 +478,7 @@ fn a_settings_file_that_is_not_one_of_the_repository_is_an_error() {
     ] {
         for (case, target, expected) in [
             ("outside", "../settings-outside/secret", "outside the repo"),
-            ("environment", "/proc/self/environ", "outside the repo"),
+            ("environment", environment, "outside the repo"),
             ("dangling", "gone", "does not exist"),
             ("folder", ".git", "not a regular file"),
         ] {
@@ -526,8 +532,12 @@ fn a_wrong_settings_file_is_reported_once_and_the_other_pages_go_on() {
     let output = fmt(&[], &root);
     assert_eq!(output.status.code(), Some(2));
     let message = stderr(&output);
-    let expected = "inner/markmot.toml:2: bullet takes * or -, not +\n";
-    assert_eq!(message.matches(expected).count(), 1, "{message}");
+    let settings = root.join("inner").join("markmot.toml");
+    let expected = format!(
+        "markmot: {}:2: bullet takes * or -, not +\n",
+        settings.display()
+    );
+    assert_eq!(message.matches(&expected).count(), 1, "{message}");
     assert_eq!(message.lines().count(), 2, "{message}");
     for page in &left {
         assert_eq!(read(page), UNFORMATTED);

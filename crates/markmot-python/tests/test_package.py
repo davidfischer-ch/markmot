@@ -17,19 +17,24 @@ from typing import Any, Final
 
 import markmot
 
+#: The compiled module, as the wheel of each system names it.
+EXTENSION: Final[str] = (
+    'markmot/_markmot.pyd' if sys.platform == 'win32' else 'markmot/_markmot.abi3.so'
+)
+
 #: The root of the repository.
 ROOT: Final[Path] = Path(__file__).parents[3]
 
 
 def workspace_package() -> dict[str, Any]:
     """Return what the crates share, as the manifest of the workspace holds it."""
-    manifest = tomllib.loads((ROOT / 'Cargo.toml').read_text())
+    manifest = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
     return manifest['workspace']['package']  # type: ignore[no-any-return]
 
 
 def test_the_wheel_holds_its_own_files_alone_and_no_path_of_its_build() -> None:
     """The name of an account or a stray file would be published with it."""
-    paths = [os.fsencode(path) for path in ('/home/', Path.home(), ROOT)]
+    paths = [os.fsencode(path) for path in ('/home/', '/root/', Path.home(), ROOT)]
     with zipfile.ZipFile(os.environ['MARKMOT_WHEEL']) as wheel:
         contents = {name: wheel.read(name) for name in wheel.namelist()}
     named = [name for name, content in contents.items() if any(path in content for path in paths)]
@@ -44,7 +49,7 @@ def test_the_wheel_holds_its_own_files_alone_and_no_path_of_its_build() -> None:
         f'{metadata}/licenses/LICENSE-MIT',
         f'{metadata}/licenses/LICENSE-THIRD-PARTY.txt',
         'markmot/__init__.py',
-        'markmot/_markmot.abi3.so',
+        EXTENSION,
         'markmot/_markmot.pyi',
         'markmot/py.typed',
     ]

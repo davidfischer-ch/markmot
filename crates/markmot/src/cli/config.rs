@@ -127,7 +127,7 @@ impl Broken {
 
 impl fmt::Display for Broken {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.path.display())?;
+        formatter.write_str(&pages::shown(&self.path))?;
         if let Some(line) = self.line {
             write!(formatter, ":{line}")?;
         }
@@ -355,7 +355,7 @@ fn read_if_any(path: &Path, top: Option<&Path>) -> Result<Option<(PathBuf, Strin
         let reason = if top.join(".git").exists() {
             "a link to a file outside the repository".to_owned()
         } else {
-            let folder = top.display();
+            let folder = pages::shown(top);
             format!("a link to a file outside {folder}, the last folder searched")
         };
         return Err(Broken::whole(path, reason));
