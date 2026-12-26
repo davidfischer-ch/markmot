@@ -1,0 +1,2 @@
+input.md:1:23: footnote-missing: no line of the page defines the footnote [^1]; fix: add a line [^1]: with its text, at the end of the page
+input.md:1:45: footnote-missing: no line of the page defines the footnote [^night]; fix: add a line [^night]: with its text, at the end of the page

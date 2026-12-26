@@ -3,6 +3,9 @@
 //!
 //! Each case runs once with the defaults, and once with every other value of every setting, where
 //! the page only has to render the same and to be stable.
+//!
+//! In `tests/fixtures/check/<case>/`, `expected.txt` holds the lines `markmot check input.md`
+//! prints, `enable.txt` the checks it turns on, one a line, when there is one.
 
 #![expect(clippy::unwrap_used, reason = "a failed step of a test is a panic")]
 
@@ -11,13 +14,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use libtest_mimic::{Arguments, Failed, Trial};
-use markmot::{Bullet, Flavor, HeadingGap, LineWidth, Refusal, Settings, compare, format};
+use markmot::{
+    Bullet, Checks, Flavor, HeadingGap, LineWidth, Refusal, Settings, check, compare, format,
+};
 use similar::TextDiff;
+
+/// The kind whose cases are checked, not formatted.
+const CHECKED: &str = "check";
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut trials = Vec::new();
-    for case in folders(&root).iter().flat_map(|kind| folders(kind)) {
+    for case in folders(&root.join(CHECKED)) {
+        let name = case.strip_prefix(&root).unwrap().display().to_string();
+        trials.push(Trial::test(name, move || finds_what_is_expected(&case)));
+    }
+    let formatted = folders(&root)
+        .into_iter()
+        .filter(|kind| !kind.ends_with(CHECKED));
+    for case in formatted.flat_map(|kind| folders(&kind)) {
         let name = case.strip_prefix(&root).unwrap().display().to_string();
         let page = case.clone();
         trials.push(Trial::test(format!("defaults::{name}"), move || {
@@ -85,6 +100,23 @@ fn formatted(text: &str, settings: &Settings, flavor: &Flavor) -> Result<String,
         Err(Refusal::Jinja(_)) => Ok(text.to_owned()),
         Err(refusal) => Err(described(&refusal).into()),
     }
+}
+
+/// Check that what the checks find in a case's input is what it expects.
+fn finds_what_is_expected(case: &Path) -> Result<(), Failed> {
+    let input = fs::read_to_string(case.join("input.md"))?;
+    let expected = fs::read_to_string(case.join("expected.txt"))?;
+    let enabled = fs::read_to_string(case.join("enable.txt")).unwrap_or_default();
+    let mut checks = Checks::default();
+    for name in enabled.lines() {
+        checks = checks.enable(name)?;
+    }
+    let found = check(&input, &checks, &flavor(case)?);
+    let lines: Vec<String> = found
+        .iter()
+        .map(|finding| format!("input.md:{finding}\n"))
+        .collect();
+    same_text(&expected, &lines.concat())
 }
 
 /// Check that a case's input formats to its expected page, which stays as it is formatted again.

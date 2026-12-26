@@ -110,7 +110,7 @@ static SLASHES: LazyLock<Regex> =
 static CLOSING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^ {0,3}(?::{3,}|/{3,}) *$").expect("a valid pattern"));
 /// An identifier mkdocstrings documents, dotted, or the heading it is written as.
-static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^ {0,3}(?:::: ?\w+(?:\.\w+)+|#{1,6} +::: ?\S.*) *$").expect("a valid pattern")
 });
 /// The characters a line of a paragraph written one short entry a line stays under.
@@ -793,7 +793,7 @@ fn text_block<'a>(lines: &[&'a str], start: usize, options: Options) -> (Block<'
 
 /// Return the index past the front matter `lines`, a page, open on, or `None` when they open on
 /// none: up to its delimiter again, `...` closing YAML too.
-fn front_matter_end(lines: &[&str]) -> Option<usize> {
+pub(crate) fn front_matter_end(lines: &[&str]) -> Option<usize> {
     let opening = lines.first()?.trim_end();
     if !FRONT_MATTER.contains(&opening) {
         return None;
@@ -1504,7 +1504,7 @@ pub(crate) fn is_verbatim_paragraph(lines: &[&str]) -> bool {
 }
 
 /// Return whether `line` reads as a table's separator row: dashes, colons and spaces, split by `|`.
-fn is_table_separator(line: &str) -> bool {
+pub(crate) fn is_table_separator(line: &str) -> bool {
     line.contains('|')
         && line.contains('-')
         && line

@@ -1,0 +1,4 @@
+input.md:1:1: heading-space: no space follows the #, and GitHub shows the line as text; fix: write one ordinary space after #
+input.md:3:1: heading-space: no space follows the #, and GitHub shows the line as text; fix: write one ordinary space after ##
+input.md:6:1: heading-space: a no-break space follows the #, and the line is shown as text; fix: write one ordinary space after ###
+input.md:8:3: heading-space: no space follows the #, and GitHub shows the line as text; fix: write one ordinary space after ##

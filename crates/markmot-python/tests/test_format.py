@@ -16,10 +16,11 @@ import pytest
 
 import markmot
 
-#: The pages of the core's own tests, a folder each.
+#: The pages the core's own tests format, a folder each.
 CASES: Final[list[Path]] = sorted(
     page.parent
     for page in (Path(__file__).parents[2] / 'markmot/tests/fixtures').glob('*/*/input.md')
+    if page.parts[-3] != 'check'
 )
 
 #: A page each setting changes at its default value.

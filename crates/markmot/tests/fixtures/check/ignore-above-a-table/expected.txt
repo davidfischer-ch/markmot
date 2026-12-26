@@ -1,0 +1,1 @@
+input.md:10:1: table-cells: the row has 3 cells and the header has 2; fix: keep only 2 cells, or add a column to the header and to the line under it; write \| for a | that is text

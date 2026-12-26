@@ -1,0 +1,2 @@
+input.md:1:1: link-anchor: no heading of the page has the anchor #refunds; fix: write the anchor of a heading of the page: its text in lower case, with - for each space
+input.md:1:21: link-anchor: no heading of the page has the anchor #tickets_2; fix: write the anchor of a heading of the page: its text in lower case, with - for each space

@@ -1,0 +1,4 @@
+input.md:1:7: broken-characters: Ã© is é read in a wrong encoding; fix: write é, and look for others in the page
+input.md:3:3: broken-characters: â€™ is ’ read in a wrong encoding; fix: write ’, and look for others in the page
+input.md:5:8: broken-characters: U+FFFD stands for a character that is lost; fix: write the character that was there
+input.md:7:8: broken-characters: the page holds a control character, U+0007; fix: delete it: most editors do not show it

@@ -1,0 +1,2 @@
+input.md:5:1: one-title: the page has another heading of level 1, on line 1; fix: start it with ##, and add a # to each heading of its section
+input.md:8:1: one-title: the page has another heading of level 1, on line 1; fix: start it with ##, and add a # to each heading of its section

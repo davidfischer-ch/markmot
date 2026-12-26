@@ -1,0 +1,3 @@
+input.md:6:1: image-description: the image has no description; fix: write between the brackets what it shows
+input.md:15:1: image-description: the image has no description; fix: write between the brackets what it shows
+input.md:23:5: link-empty: the link has no address; fix: write the address between the parentheses, or keep the text alone

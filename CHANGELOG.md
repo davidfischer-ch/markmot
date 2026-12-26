@@ -7,11 +7,16 @@ The first version.
 
 * The command `markmot fmt` formats files, folders or standard input. `--check` lists what would
   change, and `--diff` shows it.
+* The command `markmot check` reports the mistakes of a page, such as an empty link or a code block
+  that is never closed. Some checks are off by default. `--format json` writes them for a program.
+  `markmot explain` describes each check.
+* A `[check]` table in the settings file turns checks on and off. A comment such as
+  `<!-- markmot-ignore image-description -->` leaves a check out for the next block.
 * Each page is compared before and after, as CommonMark, GitHub and GitLab read it.
   A block that would render differently stays as written, and the command gives its line.
 * Lists and nested blocks follow the rules of MkDocs. The Jinja tags of mkdocs-macros are kept.
 * Three settings: `line-width`, `bullet` and `blank-lines-before-heading`.
-* The Rust library has three functions. `format` formats a text. `format_page` also gives the lines
-  left as written. `compare` only compares two texts.
+* The Rust library has four functions. `check` returns the mistakes of a text. `format` formats a
+  text. `format_page` also gives the lines left as written. `compare` only compares two texts.
 * `docs/automate.md` has files to copy for AI agents, pre-commit, GitHub Actions and GitLab CI.
 * The Python package, for Python 3.14 and later: `markmot.format` and the command.

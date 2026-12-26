@@ -1,0 +1,2 @@
+input.md:3:1: footnote-empty: the footnote [^1] has no text; fix: write its text after the colon, or delete the footnote and what refers to it
+input.md:4:1: footnote-empty: the footnote [^2] has no text; fix: write its text after the colon, or delete the footnote and what refers to it

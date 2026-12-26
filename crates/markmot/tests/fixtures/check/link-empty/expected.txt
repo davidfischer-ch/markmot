@@ -1,0 +1,3 @@
+input.md:1:6: link-empty: the link has no address; fix: write the address between the parentheses, or keep the text alone
+input.md:1:28: link-empty: the link has no address; fix: write the address between the parentheses, or keep the text alone
+input.md:3:1: link-empty: the link has no address; fix: write the address between the parentheses, or keep the text alone

@@ -276,17 +276,17 @@ impl Page {
 
 /// A text lifted from a page.
 #[derive(Clone, Debug)]
-struct Text {
+pub(crate) struct Text {
     /// Its lines.
-    lines: Vec<String>,
+    pub(crate) lines: Vec<String>,
     /// For each line, its line number in the page it was lifted from.
-    numbers: Vec<usize>,
+    pub(crate) numbers: Vec<usize>,
 }
 
 impl Text {
     /// Return the whole page `text`, each line numbered from 1. A carriage return ends a line, as
     /// CommonMark reads it, the line feed after it included.
-    fn of(text: &str) -> Self {
+    pub(crate) fn of(text: &str) -> Self {
         let text = text.replace("\r\n", "\n");
         let mut lines: Vec<String> = text.split(['\n', '\r']).map(str::to_owned).collect();
         if lines.last().is_some_and(String::is_empty) {
@@ -307,13 +307,13 @@ impl Text {
 }
 
 /// An admonition lifted out of a text.
-struct Lifted {
+pub(crate) struct Lifted {
     /// Its title line.
     title: String,
     /// The line number of its title line in the page.
-    number: usize,
+    pub(crate) number: usize,
     /// Its body.
-    body: Text,
+    pub(crate) body: Text,
 }
 
 /// An admonition of a document.
@@ -476,7 +476,7 @@ impl Document {
 /// the admonitions, as Python-Markdown's `admonition`, `pymdownx.details` and `pymdownx.tabbed`
 /// read one at any depth: a title line behind its container's spaces and `>`, then the lines
 /// indented four spaces past them, blank lines between them included.
-fn lift(text: &Text, containers: Containers) -> (Text, Vec<Lifted>) {
+pub(crate) fn lift(text: &Text, containers: Containers) -> (Text, Vec<Lifted>) {
     let mut outer = Text {
         lines: Vec::new(),
         numbers: Vec::new(),

@@ -23,6 +23,9 @@ static TAG: LazyLock<Regex> =
 static OPENING_TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^<([A-Za-z][A-Za-z0-9-]*)((?:\s[^<>]*)?)>$").expect("a valid pattern")
 });
+/// An opening tag, anywhere: its attributes.
+static ANY_OPENING_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)>").expect("a valid pattern"));
 /// The `markdown` attribute and its value, if it has one.
 static MARKDOWN_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:^|\s)markdown(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?(?:\s|$)"#)
@@ -37,6 +40,30 @@ const SPAN_TAGS: &[&str] = &[
 const RAW_TAGS: &[&str] = &[
     "canvas", "math", "option", "pre", "script", "style", "textarea",
 ];
+
+/// Return the name, lowercased, of the element whose opening tag `line` holds and nothing else, and
+/// whether `md_in_html` reads the Markdown in it: its attribute `markdown` is not `0`.
+pub(crate) fn opening_tag(line: &str) -> Option<(String, bool)> {
+    let captures = OPENING_TAG.captures(line.trim())?;
+    let reads = markdown_value(&captures[2]).is_some_and(|value| value != "0");
+    Some((captures[1].to_ascii_lowercase(), reads))
+}
+
+/// Return whether an opening tag of `html` has the attribute `markdown`, whatever its value: with
+/// `0`, its author wants the text as typed.
+pub(crate) fn names_markdown(html: &str) -> bool {
+    ANY_OPENING_TAG
+        .captures_iter(html)
+        .any(|tag| markdown_value(&tag[1]).is_some())
+}
+
+/// Return the value of the attribute `markdown` among `attributes`, `1` when it has none, `None`
+/// without the attribute.
+fn markdown_value(attributes: &str) -> Option<&str> {
+    let attribute = MARKDOWN_ATTRIBUTE.captures(attributes)?;
+    let value = (1..=3).find_map(|group| attribute.get(group));
+    Some(value.map_or("1", |value| value.as_str()))
+}
 
 /// Return the lines of the raw HTML block `lines` formatted, prose filled to `width`, the Markdown
 /// of an element `md_in_html` reads formatted by `markdown` when `md_in_html`.
@@ -101,10 +128,7 @@ pub(crate) fn format(
 fn markdown_element_end(lines: &[&str]) -> Option<usize> {
     let captures = OPENING_TAG.captures(lines[0].trim())?;
     let name = captures[1].to_ascii_lowercase();
-    let attribute = MARKDOWN_ATTRIBUTE.captures(&captures[2])?;
-    let value = (1..=3)
-        .find_map(|group| attribute.get(group))
-        .map_or("1", |value| value.as_str());
+    let value = markdown_value(&captures[2])?;
     let span = SPAN_TAGS.contains(&name.as_str());
     let block = BLOCK_TAGS.contains(&name.as_str()) && !RAW_TAGS.contains(&name.as_str());
     let reads_blocks = match value {

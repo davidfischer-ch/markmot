@@ -1,0 +1,1 @@
+input.md:7:1: same-heading: this section already has a heading "Tickets"; fix: change its text to what this part is about

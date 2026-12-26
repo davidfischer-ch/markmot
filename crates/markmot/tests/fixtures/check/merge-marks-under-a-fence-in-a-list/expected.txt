@@ -1,0 +1,1 @@
+input.md:5:1: merge-marks: a merge conflict is left here, up to line 9; fix: keep one of the two versions, and delete the lines <<<<<<<, ======= and >>>>>>>

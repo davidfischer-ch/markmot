@@ -1,12 +1,12 @@
-//! Markmot formats Markdown without changing how it renders.
+//! Markmot formats Markdown without changing how it renders, and finds the mistakes of a page.
 //!
 //! [`format()`] takes a text and returns it formatted. It compares the text before and after, as
 //! CommonMark, GitHub and GitLab read it. When it cannot format a text safely, it returns a
 //! [`Refusal`].
 //!
 //! [`Settings`] holds the three settings of the style. [`Flavor`] describes the site the page
-//! belongs to. Build a flavor from the text of a `mkdocs.yml`, or use the default one if there is no
-//! such file. If the `mkdocs.yml` inherits from another file, use a [`SiteConfig`]. These
+//! belongs to. Build a flavor from the text of a `mkdocs.yml`, or use the default one if there is
+//! no such file. If the `mkdocs.yml` inherits from another file, use a [`SiteConfig`]. These
 //! functions read no file.
 //!
 //! ```
@@ -17,12 +17,16 @@
 //! assert_eq!(formatted, "* one\n* two\n    * nested\n");
 //! ```
 //!
+//! [`check()`] finds the mistakes of a text, such as an image without a description. [`Checks`]
+//! holds the checks to run, and [`CHECKS`] describes them.
+//!
 //! The command `markmot` comes with the feature `cli`, which is on by default. To use the library
 //! alone, set `default-features = false`.
 
 use std::ops::RangeInclusive;
 use std::panic::{self, AssertUnwindSafe};
 
+pub use check::{ByDefault, CHECKS, Check, Checks, Finding, UnknownCheck, check};
 pub use flavor::{Extension, Flavor, SiteConfig, SiteError};
 pub use jinja::{Delimiters, Rejected, UnreadJinja};
 pub use refusal::Refusal;
@@ -30,6 +34,7 @@ pub use settings::{Bullet, HeadingGap, LineWidth, SettingError, Settings};
 pub use verify::{Difference, Renderer};
 
 mod blocks;
+mod check;
 #[cfg(feature = "cli")]
 pub mod cli;
 mod fallback;

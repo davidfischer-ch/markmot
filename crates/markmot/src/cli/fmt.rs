@@ -1,21 +1,17 @@
 //! `markmot fmt`.
 
-use std::collections::HashSet;
 use std::error::Error;
-use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::Args;
 use similar::TextDiff;
 
 use super::config::{Choices, Layouts};
-use super::pages;
+use super::inputs::{self, Input};
+use super::output::{counted, escaped, print, warn};
 use super::replace::{Outcome, replace};
 use super::{FAILURE, SUCCESS, USAGE};
 use crate::{Formatted, Refusal, format_page};
-
-/// The path standing for the standard input.
-const STANDARD_INPUT: &str = "-";
 
 /// The arguments of `markmot fmt`.
 #[derive(Args, Debug)]
@@ -64,15 +60,11 @@ impl Tally {
 
     /// Return the last line of the run, which wrote nothing when `dry`.
     fn summary(&self, dry: bool) -> String {
-        let count = |count: usize| match count {
-            1 => "1 page".to_owned(),
-            _ => format!("{count} pages"),
-        };
         let verb = if dry { "would change" } else { "changed" };
-        let mut summary = format!("{} {verb}", count(self.changed));
+        let mut summary = format!("{} {verb}", counted(self.changed, "page"));
         let left = self.refused + self.overtaken + self.failed;
         if left > 0 {
-            summary = format!("{summary}, {} left as written", count(left));
+            summary = format!("{summary}, {} left as written", counted(left, "page"));
         }
         summary
     }
@@ -80,15 +72,13 @@ impl Tally {
 
 /// Run `markmot fmt` and return its exit code.
 pub(crate) fn run(arguments: &Arguments) -> u8 {
-    let standard_input = arguments
-        .paths
-        .iter()
-        .any(|path| path.as_os_str() == STANDARD_INPUT);
-    let result = match (standard_input, arguments.paths.len()) {
-        (true, 1) => format_standard_input(arguments),
-        (true, _) => Err(format!("{STANDARD_INPUT} takes no other path beside it")),
-        (false, _) => format_pages(arguments),
-    };
+    let result = inputs::are_standard_input(&arguments.paths).and_then(|standard_input| {
+        if standard_input {
+            format_standard_input(arguments)
+        } else {
+            format_pages(arguments)
+        }
+    });
     result.unwrap_or_else(|message| {
         warn(&message);
         USAGE
@@ -96,17 +86,11 @@ pub(crate) fn run(arguments: &Arguments) -> u8 {
 }
 
 /// Format the page of the standard input to the standard output, which stays empty when the page
-/// cannot be formatted. Its settings and its flavor are those of a page of the current folder.
+/// cannot be formatted.
 fn format_standard_input(arguments: &Arguments) -> Result<u8, String> {
-    let name = "<stdin>";
-    let text = pages::read_standard_input().map_err(|error| format!("{name}: {error}"))?;
-    let folder = std::env::current_dir().map_err(|error| format!("current folder: {error}"))?;
-    let folder =
-        pages::folder_named(&folder).map_err(|error| format!("current folder: {error}"))?;
-    let (settings, flavor) = Layouts::new(arguments.choices)
-        .of(&folder, &folder)
-        .map_err(|broken| broken.to_string())?;
-    let formatted = match format_page(&text, &settings, &flavor) {
+    let Input { path, text, layout } = inputs::standard(Layouts::new(arguments.choices))?;
+    let name = &path.display().to_string();
+    let formatted = match format_page(&text, &layout.settings, &layout.flavor) {
         Ok(formatted) => text_of(name, formatted),
         Err(refusal) => {
             warn(&describe(name, &refusal));
@@ -123,82 +107,58 @@ fn format_standard_input(arguments: &Arguments) -> Result<u8, String> {
     Ok(if changed { FAILURE } else { SUCCESS })
 }
 
-/// Format the pages under the paths of `arguments`. A page or a folder that cannot be read or
-/// written, and a settings file that is wrong, once, are reported, and the other pages go on.
+/// Format the pages under the paths of `arguments`.
 fn format_pages(arguments: &Arguments) -> Result<u8, String> {
     let dry = arguments.check || arguments.diff;
     let mut tally = Tally::default();
-    let mut layouts = Layouts::new(arguments.choices);
-    let mut reported = HashSet::new();
-    for path in &arguments.paths {
-        let found = pages::under(path);
-        for (path, error) in &found.unread {
-            warn(&format!("{}: {error}", path.display()));
-            tally.failed += 1;
-        }
-        for page in found.pages {
-            let name = page.display().to_string();
-            let read = pages::read(&page).and_then(|text| {
-                let folder = pages::folder_of(&page)?;
-                Ok((text, folder, pages::folder_named(path)?))
-            });
-            let (text, folder, named) = match read {
-                Ok(read) => read,
-                Err(error) => {
-                    warn(&format!("{name}: {error}"));
-                    tally.failed += 1;
-                    continue;
-                }
-            };
-            let (settings, flavor) = match layouts.of(&folder, &named) {
-                Ok(layout) => layout,
-                Err(broken) => {
-                    if !reported.contains(&broken) {
-                        warn(&broken.to_string());
-                        reported.insert(broken);
-                    }
-                    tally.failed += 1;
-                    continue;
-                }
-            };
-            let formatted = match format_page(&text, &settings, &flavor) {
-                Ok(formatted) => text_of(&name, formatted),
-                Err(refusal) => {
-                    warn(&describe(&name, &refusal));
-                    tally.refused += 1;
-                    continue;
-                }
-            };
-            if formatted == text {
-                continue;
-            }
-            if !dry {
-                match replace(&page, &text, &formatted) {
-                    Ok(Outcome::Replaced) => {}
-                    Ok(Outcome::Overtaken) => {
-                        warn(&format!(
-                            "{name}: changed while it was formatted; left as it is"
-                        ));
-                        tally.overtaken += 1;
-                        continue;
-                    }
-                    Err(error) => {
-                        warn(&format!("{name}: {error}"));
-                        tally.failed += 1;
-                        continue;
-                    }
-                }
-            }
-            tally.changed += 1;
-            print(&if arguments.diff {
-                diff(&name, &text, &formatted)
-            } else {
-                format!("{}\n", escaped(&name))
-            })?;
-        }
-    }
+    let layouts = Layouts::new(arguments.choices);
+    let unread = inputs::each(&arguments.paths, layouts, |input| {
+        format_one(input, arguments, &mut tally)
+    })?;
+    tally.failed += unread;
     warn(&tally.summary(dry));
     Ok(tally.exit_code(dry))
+}
+
+/// Format the page `input` as `arguments` say, and count it in `tally`. One that cannot be
+/// formatted or written is reported.
+fn format_one(input: &Input, arguments: &Arguments, tally: &mut Tally) -> Result<(), String> {
+    let Input { path, text, layout } = input;
+    let name = &path.display().to_string();
+    let formatted = match format_page(text, &layout.settings, &layout.flavor) {
+        Ok(formatted) => text_of(name, formatted),
+        Err(refusal) => {
+            warn(&describe(name, &refusal));
+            tally.refused += 1;
+            return Ok(());
+        }
+    };
+    if formatted == *text {
+        return Ok(());
+    }
+    if !arguments.check && !arguments.diff {
+        match replace(path, text, &formatted) {
+            Ok(Outcome::Replaced) => {}
+            Ok(Outcome::Overtaken) => {
+                warn(&format!(
+                    "{name}: changed while it was formatted; left as it is"
+                ));
+                tally.overtaken += 1;
+                return Ok(());
+            }
+            Err(error) => {
+                warn(&format!("{name}: {error}"));
+                tally.failed += 1;
+                return Ok(());
+            }
+        }
+    }
+    tally.changed += 1;
+    print(&if arguments.diff {
+        diff(name, text, &formatted)
+    } else {
+        format!("{}\n", escaped(name))
+    })
 }
 
 /// Return the text of `formatted`, the page `name`, once a warning names the blocks it keeps as
@@ -240,32 +200,4 @@ fn diff(name: &str, before: &str, after: &str) -> String {
         .unified_diff()
         .header(name, name)
         .to_string()
-}
-
-/// Write `text` to the standard output. A reader that closed it, `head` for one, ends the run.
-fn print(text: &str) -> Result<(), String> {
-    let mut output = io::stdout().lock();
-    output
-        .write_all(text.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|error| format!("standard output: {error}"))
-}
-
-/// Return `text`, a name or a message, its control characters escaped: a terminal would obey them.
-fn escaped(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if character.is_control() {
-            escaped.extend(character.escape_default());
-        } else {
-            escaped.push(character);
-        }
-    }
-    escaped
-}
-
-/// Write `message` to the standard error, on a line of its own.
-pub(super) fn warn(message: &str) {
-    // Nothing is left to report on once the standard error is closed.
-    let _ = writeln!(io::stderr(), "markmot: {}", escaped(message));
 }

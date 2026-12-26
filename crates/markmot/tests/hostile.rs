@@ -1,5 +1,5 @@
-//! Pages no person writes: the library returns a text or a refusal on each, never a panic, and
-//! never exhausts the stack.
+//! Pages no person writes: the library returns a text or a refusal on each, and what the checks
+//! find, never a panic, and never exhausts the stack.
 
 #![expect(clippy::unwrap_used, reason = "a failed step of a test is a panic")]
 
@@ -7,7 +7,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use markmot::{Bullet, Flavor, HeadingGap, LineWidth, Refusal, Settings, format};
+use markmot::{
+    Bullet, CHECKS, Checks, Flavor, HeadingGap, LineWidth, Refusal, Settings, check, format,
+};
 
 /// The pieces a random page is made of: what opens, closes or continues a block or an inline span
 /// to one renderer at least.
@@ -22,7 +24,9 @@ const PIECES: &[&str] = &[
     "!!! note\n", "??? \"T\"\n", "=== \"Tab\"\n", "{{", "}}", "{%", "%}", "{#", "#}", "{% raw %}",
     "{% endraw %}", "{ .a }", "{: #b }", "--8<-- \"f\"", "[TOC]", "[!NOTE]",
     "https://example.org/a", "&amp;", "10", " %", "::: a\n", ":::\n", "/// a\n", "///\n",
-    "</textarea>", "<textarea>", "% ",
+    "</textarea>", "<textarea>", "% ", "{{ a }}", "[a][b]", "(a)[b.md]", "[a](#b)", "[^a]:",
+    "<!-- markmot-ignore one-title -->\n", "<<<<<<< a\n", ">>>>>>> b\n", "** a **", "\u{fffd}", "\0",
+    "\r", "```sh\n", "| a |\n", "<a href=\"b\">", "</a>", "<code>", "</code>", "Ã©", "\u{1a}",
 ];
 
 /// Return the next number of a sequence from `state`, by xorshift.
@@ -37,6 +41,16 @@ fn next(state: &mut u64) -> u64 {
 fn pick<'a, T>(items: &'a [T], state: &mut u64) -> &'a T {
     let count = u64::try_from(items.len()).unwrap();
     &items[usize::try_from(next(state) % count).unwrap()]
+}
+
+/// How many times a page checked for its speed holds the same thing.
+const REPEATS: usize = 10_000;
+
+/// Return every check.
+fn every_check() -> Checks {
+    CHECKS.iter().fold(Checks::default(), |checks, check| {
+        checks.enable(check.name).unwrap()
+    })
 }
 
 /// Return settings the next numbers pick.
@@ -59,6 +73,7 @@ fn a_random_page_is_formatted_or_refused_without_a_panic() {
         std::env::var("MARKMOT_RANDOM_PAGES").map_or(3_000, |count| count.parse::<u64>().unwrap());
     let flavor = Flavor::default();
     let plain = Flavor::from_mkdocs("plugins: []\n").unwrap();
+    let checks = every_check();
     for page in 1..=pages {
         let mut state = page.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let count = 1 + next(&mut state) % 60;
@@ -68,15 +83,25 @@ fn a_random_page_is_formatted_or_refused_without_a_panic() {
             if let Err(Refusal::Panic(message)) = format(&text, &settings, flavor) {
                 panic!("page {page}: {message}\n{text:?}");
             }
+            let lines = text.split(['\r', '\n']).count();
+            for finding in check(&text, &checks, flavor) {
+                let place = (finding.line, finding.column);
+                let within = (1..=lines).contains(&place.0) && place.1 <= text.chars().count() + 1;
+                assert!(within, "page {page}: {place:?}\n{text:?}");
+            }
         }
     }
 }
 
-/// Check that `text` is formatted or refused, no panic, on a stack of the size a main thread has.
+/// Check that `text` is formatted or refused, then checked, no panic, on a stack of the size a main
+/// thread has.
 fn survives(name: &str, text: String) {
     let result = thread::Builder::new()
         .stack_size(8 << 20)
-        .spawn(move || format(&text, &Settings::default(), &Flavor::default()))
+        .spawn(move || {
+            let _ = check(&text, &every_check(), &Flavor::default());
+            format(&text, &Settings::default(), &Flavor::default())
+        })
         .unwrap()
         .join()
         .unwrap();
@@ -123,12 +148,13 @@ fn containers_nested_deep_one_a_line_exhaust_no_stack() {
     survives("tabs", nested("=== \"A\"", 4));
 }
 
-/// Check that `text` is formatted or refused within a minute: a work growing as the square of its
-/// size would take many.
+/// Check that `text` is formatted or refused, then checked, within a minute: a work growing as the
+/// square of its size would take many.
 fn ends_quickly(name: &str, text: String) {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let result = format(&text, &Settings::default(), &Flavor::default());
+        let _ = check(&text, &every_check(), &Flavor::default());
         // The test has failed already when nobody receives.
         let _ = sender.send(matches!(result, Err(Refusal::Panic(_))));
     });
@@ -217,4 +243,79 @@ fn lists_and_quotes_nested_in_turn_end_quickly() {
             .collect();
     }
     survives("lists and quotes", lines.join("\n") + "\n");
+}
+
+/// Check that the checks alone read `text` within a few seconds.
+fn is_checked_quickly(name: &str, text: String) {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = check(&text, &every_check(), &Flavor::default());
+        // The test has failed already when nobody receives.
+        let _ = sender.send(());
+    });
+    let ended = receiver.recv_timeout(Duration::from_secs(20));
+    assert_eq!(ended, Ok(()), "{name}");
+}
+
+#[test]
+fn a_page_of_one_mistake_many_times_is_checked_quickly() {
+    for piece in [
+        "![](a) ",
+        "[a](#b) ",
+        "[a b][c d] ",
+        "(a)[https://b] ",
+        "[^a] ",
+        "**a ** ",
+        ":a: ",
+        "https://a.b ",
+        "<a>https://a.b ",
+        "<code>[a](b) ",
+        "<code>a</code> ",
+        "[](",
+        "[a][",
+        "(a)[",
+        "**",
+        "\u{fffd}",
+        "Ã©",
+    ] {
+        is_checked_quickly(piece, piece.repeat(REPEATS));
+        is_checked_quickly(piece, format!("{piece}\n\n").repeat(REPEATS));
+    }
+}
+
+#[test]
+fn a_page_of_one_block_many_times_is_checked_quickly() {
+    for block in [
+        "# a\n\n### a\n\n",
+        "#a\n\n",
+        "```\na\n\n",
+        "```sh\n",
+        "1. ```sh\n   a\n   ```\n",
+        "--8<--\nhttps://a.b\n",
+        "## :a: ![b](c) $d$\n\n[a](#b)\n\n",
+        "<div>\n<!-- a\n\n",
+        "<!-- a\n\n",
+        "<!-- markmot-ignore one-title -->\n\n# a\n\n",
+        "<!-- markmot-ignore a -->\n",
+        "<pre>\n\n",
+        "<pre></div>\n\n",
+        "<div>\n**a**\n\n",
+        "<div markdown>\n",
+        "</div>\n",
+        "<h1>\n",
+        "<<<<<<< a\n",
+        "<<<<<<< a\n>>>>>>> b\n",
+        "| a |\n|---|\n| b | c |\n\n| d |\n\n",
+        "| a | b |\n|---|\n",
+        "[^a]:\n",
+        "[^a]:\n\n",
+        "[a]: b\n",
+        "!!! note\n\n    ![](a)\n\n",
+        "=== \"a\"\n\n",
+        "{{ a }}\n\n# b\n\n",
+        "**a**\n\n",
+        "{: #a }\n",
+    ] {
+        is_checked_quickly(block, block.repeat(REPEATS));
+    }
 }

@@ -1,0 +1,3 @@
+input.md:1:6: link-reversed: the brackets of this link are the wrong way round; fix: write [the timetable](https://example.org/times)
+input.md:1:55: link-reversed: the brackets of this link are the wrong way round; fix: write [the map](docs/map.md#north)
+input.md:5:10: link-reversed: the brackets of this link are the wrong way round; fix: write [home](../index.md)

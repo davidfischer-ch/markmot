@@ -1,0 +1,1 @@
+input.md:7:1: link-empty: the link has no address; fix: write the address between the parentheses, or keep the text alone

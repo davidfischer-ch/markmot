@@ -85,14 +85,12 @@ pub(crate) fn folder_named(path: &Path) -> io::Result<PathBuf> {
     if folder.is_dir() {
         return Ok(folder);
     }
-    folder_of(path)
+    Ok(folder_of(&folder).to_path_buf())
 }
 
-/// Return the folder of the page at `path`, the one it links to when it is a link.
-pub(crate) fn folder_of(path: &Path) -> io::Result<PathBuf> {
-    let mut folder = fs::canonicalize(path)?;
-    folder.pop();
-    Ok(folder)
+/// Return the folder of the page at `resolved`, a path without a link.
+pub(crate) fn folder_of(resolved: &Path) -> &Path {
+    resolved.parent().unwrap_or(resolved)
 }
 
 /// Return `path` as a message shows it, without the `\\?\` Windows puts before a resolved path.

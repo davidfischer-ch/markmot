@@ -1,0 +1,1 @@
+input.md:5:1: table-row-apart: a blank line separates this row from its table; fix: delete the blank line above it

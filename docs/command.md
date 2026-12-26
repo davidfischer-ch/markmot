@@ -1,5 +1,8 @@
 # The command
 
+This page is about `markmot fmt`. [Find mistakes](check.md) covers `markmot check`, which reads the
+same files and the same settings.
+
 
 ## Exit codes
 
@@ -81,5 +84,6 @@ These are errors:
 
 * an unknown key;
 * a value of the wrong type;
+* the name of a check that does not exist;
 * a symbolic link to a file that does not exist;
 * a file outside the repository, reached through a symbolic link or `INHERIT`.

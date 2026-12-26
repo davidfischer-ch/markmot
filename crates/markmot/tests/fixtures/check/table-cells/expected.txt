@@ -1,0 +1,4 @@
+input.md:3:1: table-cells: the row has 2 cells and the header has 3; fix: add cells at the end of the row, even empty: the header has 3
+input.md:4:1: table-cells: the row has 4 cells and the header has 3; fix: keep only 3 cells, or add a column to the header and to the line under it; write \| for a | that is text
+input.md:5:1: table-cells: the row has 4 cells and the header has 3; fix: write \| for each | inside code: it starts a new cell on GitHub
+input.md:8:1: table-cells: this line has 2 cells and the header above it has 3: the table is shown as text; fix: write 3 cells of dashes: |---|---|---|

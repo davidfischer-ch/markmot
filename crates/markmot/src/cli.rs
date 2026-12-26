@@ -1,9 +1,9 @@
 //! The command `markmot`: what it takes, and what its exit code means.
 //!
-//! 0: every page is formatted, or left as written with a warning. 1: a page would change under
-//! `--check` or `--diff`, the page of the standard input cannot be formatted, or a page changed on
-//! disk meanwhile. 2: a file or a folder cannot be read or written, a setting or an argument is
-//! wrong, or the command stopped on a panic.
+//! 0: every page is formatted, or left as written with a warning, or no page has a mistake. 1: a
+//! page would change under `--check` or `--diff`, the page of the standard input cannot be
+//! formatted, a page changed on disk meanwhile, or a page has a mistake. 2: a file or a folder
+//! cannot be read or written, a setting or an argument is wrong, or the command stopped on a panic.
 
 use std::ffi::OsString;
 use std::panic::{self, AssertUnwindSafe};
@@ -14,19 +14,23 @@ use crate::refusal::panic_message;
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 mod attributes;
+mod check;
 mod config;
+mod explain;
 mod fmt;
+mod inputs;
+mod output;
 mod pages;
 mod replace;
 
 /// The exit code of a run that did what it was asked.
 const SUCCESS: u8 = 0;
-/// The exit code of a page that would change, or that cannot be formatted.
+/// The exit code of a page that would change, that cannot be formatted, or that has a mistake.
 const FAILURE: u8 = 1;
 /// The exit code of a wrong file, setting or argument, and of a panic.
 const USAGE: u8 = 2;
 
-/// Format Markdown files without changing how they render.
+/// Format Markdown files without changing how they render, and report their mistakes.
 #[derive(Debug, Parser)]
 #[command(name = "markmot", bin_name = "markmot", version)]
 struct Arguments {
@@ -40,6 +44,10 @@ struct Arguments {
 enum Command {
     /// Format files and folders.
     Fmt(fmt::Arguments),
+    /// Report the mistakes of files and folders, without changing them.
+    Check(check::Arguments),
+    /// Explain a check, with an example.
+    Explain(explain::Arguments),
 }
 
 /// Run the command line `arguments`, the name of the command first, and return its exit code. What
@@ -58,7 +66,7 @@ pub fn run(arguments: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> 
 fn guarded(run: impl FnOnce() -> u8) -> u8 {
     panic::catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|payload| {
         let message = panic_message(payload.as_ref());
-        fmt::warn(&format!("stopped on a panic: {message}"));
+        output::warn(&format!("stopped on a panic: {message}"));
         USAGE
     })
 }
@@ -66,9 +74,11 @@ fn guarded(run: impl FnOnce() -> u8) -> u8 {
 /// Run the command line `arguments` as `run` does, a panic let through.
 fn run_unguarded(arguments: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> u8 {
     match Arguments::try_parse_from(arguments) {
-        Ok(Arguments {
-            command: Command::Fmt(arguments),
-        }) => fmt::run(&arguments),
+        Ok(Arguments { command }) => match command {
+            Command::Fmt(arguments) => fmt::run(&arguments),
+            Command::Check(arguments) => check::run(&arguments),
+            Command::Explain(arguments) => explain::run(&arguments),
+        },
         Err(error) => {
             // Nothing is left to report on once the standard error is closed.
             let _ = error.print();

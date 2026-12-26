@@ -1,0 +1,2 @@
+input.md:1:1: code-language: the code block does not name its language; fix: write it after the ```, such as ```sh, or ```text for none
+input.md:5:1: code-language: the code block does not name its language; fix: write it after the ~~~, such as ~~~sh, or ~~~text for none

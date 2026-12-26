@@ -18,8 +18,8 @@ use toml::{Spanned, Value};
 
 use super::pages;
 use crate::{
-    BYTE_ORDER_MARK, Bullet, Flavor, HeadingGap, LineWidth, SettingError, Settings, SiteConfig,
-    SiteError,
+    BYTE_ORDER_MARK, Bullet, Check, Checks, Flavor, HeadingGap, LineWidth, SettingError, Settings,
+    SiteConfig, SiteError, UnknownCheck,
 };
 
 /// The file holding settings alone.
@@ -68,6 +68,20 @@ struct Table {
     bullet: Option<Spanned<Value>>,
     /// A number.
     blank_lines_before_heading: Option<Spanned<Value>>,
+    /// `[check]`.
+    check: Option<CheckTable>,
+}
+
+/// The checks a settings file turns on and off, by their names or their codes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckTable {
+    /// Those turned on.
+    #[serde(default)]
+    enable: Vec<Spanned<String>>,
+    /// Those turned off.
+    #[serde(default)]
+    disable: Vec<Spanned<String>>,
 }
 
 /// A `pyproject.toml`, the tables of other tools left out.
@@ -135,6 +149,35 @@ impl fmt::Display for Broken {
     }
 }
 
+/// What the pages of a folder are formatted and checked with.
+#[derive(Clone, Debug)]
+pub(crate) struct Layout {
+    /// The settings of the formatter.
+    pub(crate) settings: Settings,
+    /// The checks to run.
+    pub(crate) checks: Checks,
+    /// How the pages are read.
+    pub(crate) flavor: Flavor,
+}
+
+/// What a settings file gives.
+#[derive(Clone, Copy, Debug, Default)]
+struct Given {
+    /// The settings of the formatter.
+    choices: Choices,
+    /// The checks to run.
+    checks: Checks,
+}
+
+/// What a site file gives.
+#[derive(Clone, Debug)]
+struct Site {
+    /// How it reads its pages.
+    flavor: Flavor,
+    /// The folder of its pages, links followed.
+    pages: PathBuf,
+}
+
 /// The settings and the flavors of the folders of a run, each file read once.
 pub(crate) struct Layouts {
     /// The settings of the command line.
@@ -142,9 +185,9 @@ pub(crate) struct Layouts {
     /// The current folder, `None` when it is gone.
     current: Option<PathBuf>,
     /// What the settings file of each folder gives.
-    settings: Read<Choices>,
+    settings: Read<Given>,
     /// What the site file of each folder gives.
-    flavors: Read<Flavor>,
+    sites: Read<Site>,
 }
 
 /// What a file gives, `None` where there is none, by the folder it is in and the last folder the
@@ -158,15 +201,16 @@ impl Layouts {
             choices,
             current: env::current_dir().and_then(fs::canonicalize).ok(),
             settings: Read::new(),
-            flavors: Read::new(),
+            sites: Read::new(),
         }
     }
 
     /// Return the settings and the flavor of the pages of `folder`, found under the folder `named`
     /// on the command line: the settings of the nearest `markmot.toml`, or `pyproject.toml` with a
     /// `[tool.markmot]` table, the first one read before the second in one folder, and the flavor
-    /// the nearest `mkdocs.yml` sets; the defaults without them.
-    pub(crate) fn of(&mut self, folder: &Path, named: &Path) -> Result<(Settings, Flavor), Broken> {
+    /// the nearest `mkdocs.yml` sets, as a page outside the site when the folder of its pages does
+    /// not hold them; the defaults without them.
+    pub(crate) fn of(&mut self, folder: &Path, named: &Path) -> Result<Layout, Broken> {
         let repository = folder
             .ancestors()
             .find(|folder| folder.join(".git").exists());
@@ -175,10 +219,21 @@ impl Layouts {
             .as_deref()
             .filter(|current| folder.starts_with(current));
         let top = repository.or(current).unwrap_or(named);
-        let settings = nearest(&mut self.settings, folder, Some(top), choices_in)?;
-        let flavor = nearest(&mut self.flavors, folder, repository, flavor_in)?;
-        let settings = settings.unwrap_or_default().over(Settings::default());
-        Ok((self.choices.over(settings), flavor.unwrap_or_default()))
+        let given = nearest(&mut self.settings, folder, Some(top), given_in)?;
+        let site = nearest(&mut self.sites, folder, repository, site_in)?;
+        let given = given.unwrap_or_default();
+        let flavor = site.map_or_else(Flavor::default, |site| {
+            if folder.starts_with(&site.pages) {
+                site.flavor
+            } else {
+                site.flavor.outside_site()
+            }
+        });
+        Ok(Layout {
+            settings: self.choices.over(given.choices.over(Settings::default())),
+            checks: given.checks,
+            flavor,
+        })
     }
 }
 
@@ -205,11 +260,11 @@ fn nearest<T: Clone>(
 }
 
 /// Return the settings a file of `folder` gives, searched up to `top`.
-fn choices_in(folder: &Path, top: Option<&Path>) -> Result<Option<Choices>, Broken> {
+fn given_in(folder: &Path, top: Option<&Path>) -> Result<Option<Given>, Broken> {
     let path = folder.join(OWN_FILE);
     if let Some((_, text)) = read_if_any(&path, top)? {
         let table = toml::from_str(&text).map_err(|error| wrong_toml(&path, &text, &error))?;
-        return choices_of(table, &path, &text).map(Some);
+        return given_by(table, &path, &text).map(Some);
     }
     let path = folder.join(PYTHON_FILE);
     let Some((_, text)) = read_if_any(&path, top)? else {
@@ -220,7 +275,7 @@ fn choices_in(folder: &Path, top: Option<&Path>) -> Result<Option<Choices>, Brok
     project
         .tool
         .and_then(|tool| tool.markmot)
-        .map(|table| choices_of(table, &path, &text))
+        .map(|table| given_by(table, &path, &text))
         .transpose()
 }
 
@@ -231,7 +286,7 @@ fn wrong_toml(path: &Path, text: &str, error: &toml::de::Error) -> Broken {
 }
 
 /// Return the settings `table` gives, read from the file at `path` holding `text`.
-fn choices_of(table: Table, path: &Path, text: &str) -> Result<Choices, Broken> {
+fn given_by(table: Table, path: &Path, text: &str) -> Result<Given, Broken> {
     // A width written as a string keeps its quotes, which no width has.
     let written = |value: &Value| value.to_string();
     let marker = |value: &Value| {
@@ -239,11 +294,50 @@ fn choices_of(table: Table, path: &Path, text: &str) -> Result<Choices, Broken> 
             .as_str()
             .map_or_else(|| value.to_string(), str::to_owned)
     };
-    Ok(Choices {
+    let choices = Choices {
         line_width: setting(table.line_width, written, path, text)?,
         bullet: setting(table.bullet, marker, path, text)?,
         blank_lines_before_heading: setting(table.blank_lines_before_heading, written, path, text)?,
-    })
+    };
+    let checks = table
+        .check
+        .map(|table| checks_of(&table, path, text))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(Given { choices, checks })
+}
+
+/// Return the checks `table` turns on and off, read from the file at `path` holding `text`.
+fn checks_of(table: &CheckTable, path: &Path, text: &str) -> Result<Checks, Broken> {
+    let CheckTable { enable, disable } = table;
+    let named = |name: &Spanned<String>| Check::named(name.get_ref());
+    let unknown = |error: &UnknownCheck| format!("{error}; markmot explain lists the checks");
+    let mut checks = Checks::default();
+    for name in enable {
+        checks = checks
+            .enable(name.get_ref())
+            .map_err(|error| wrong_check(name, unknown(&error), path, text))?;
+    }
+    for name in disable {
+        if enable.iter().any(|enabled| named(enabled) == named(name)) {
+            let reason = format!("{} is both enabled and disabled", name.get_ref());
+            return Err(wrong_check(name, reason, path, text));
+        }
+        checks = checks
+            .disable(name.get_ref())
+            .map_err(|error| wrong_check(name, unknown(&error), path, text))?;
+    }
+    Ok(checks)
+}
+
+/// Return the error of `name`, wrong for `reason` in the file at `path` holding `text`.
+fn wrong_check(
+    name: &Spanned<String>,
+    reason: impl fmt::Display,
+    path: &Path,
+    text: &str,
+) -> Broken {
+    Broken::at(path, text, Some(name.span().start), reason)
 }
 
 /// Return the setting `value` gives, as `write` has it, read from the file at `path` holding
@@ -263,19 +357,26 @@ fn setting<T: std::str::FromStr<Err = SettingError>>(
         .transpose()
 }
 
-/// Return the flavor the site file of `folder` sets, what it inherits read under `top`, or anywhere
-/// without one.
-fn flavor_in(folder: &Path, top: Option<&Path>) -> Result<Option<Flavor>, Broken> {
+/// Return what the site file of `folder` gives, what it inherits read under `top`, or anywhere
+/// without one. Where the folder of the pages cannot be told, every page is one of the site.
+fn site_in(folder: &Path, top: Option<&Path>) -> Result<Option<Site>, Broken> {
     for name in SITE_FILES {
         let path = folder.join(name);
         let Some((resolved, text)) = read_if_any(&path, top)? else {
             continue;
         };
         let config = SiteConfig::parse(&text).map_err(|error| Broken::site(&path, &error))?;
-        return inherited(config, &path, resolved, top)?
+        let config = inherited(config, &path, resolved, top)?;
+        let pages = config
+            .docs_dir()
+            .map_or_else(|| folder.to_path_buf(), |pages| beside(&path, pages));
+        let flavor = config
             .flavor()
-            .map(Some)
-            .map_err(|error| Broken::site(&path, &error));
+            .map_err(|error| Broken::site(&path, &error))?;
+        return Ok(Some(Site {
+            flavor,
+            pages: fs::canonicalize(&pages).unwrap_or(pages),
+        }));
     }
     Ok(None)
 }

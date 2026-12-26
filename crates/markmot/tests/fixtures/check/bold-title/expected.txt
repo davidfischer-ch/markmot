@@ -1,0 +1,2 @@
+input.md:1:1: bold-title: this line in bold or italics is used as a heading; fix: write it as a heading, such as ## Tickets
+input.md:5:1: bold-title: this line in bold or italics is used as a heading; fix: write it as a heading, such as ## Refunds

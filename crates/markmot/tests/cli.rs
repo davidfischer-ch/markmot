@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -43,11 +43,28 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap()
 }
 
+/// Return the command `markmot` with `arguments`.
+fn markmot(arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_markmot"));
+    command.args(arguments);
+    command
+}
+
 /// Return the command `markmot fmt` with `options`.
 fn command(options: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_markmot"));
-    command.arg("fmt").args(options);
+    let mut command = markmot(&["fmt"]);
+    command.args(options);
     command
+}
+
+/// Run `markmot check` with `arguments` in `folder`.
+fn check(arguments: &[&str], folder: &Path) -> Output {
+    let mut command = markmot(&["check"]);
+    command
+        .args(arguments)
+        .current_dir(folder)
+        .output()
+        .unwrap()
 }
 
 /// Run `markmot fmt` with `options` on `path`.
@@ -57,7 +74,12 @@ fn fmt(options: &[&str], path: &Path) -> Output {
 
 /// Run `markmot fmt` with `options` in `folder`, `text` on its standard input.
 fn pipe(options: &[&str], folder: &Path, text: &str) -> Output {
-    let mut child = command(options)
+    feed(&mut command(options), folder, text)
+}
+
+/// Run `command` in `folder`, `text` on its standard input.
+fn feed(command: &mut Command, folder: &Path, text: &str) -> Output {
+    let mut child = command
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -902,4 +924,230 @@ fn a_page_that_cannot_be_read_is_reported_and_the_others_are_formatted() {
         "{}",
         stderr(&missing)
     );
+}
+
+/// A page with one mistake.
+const UNDESCRIBED: &str = "# A\n\n![](a.png)\n";
+/// What `markmot check` prints of `UNDESCRIBED`, after its path.
+const FOUND: &str = "3:1: image-description: the image has no description; fix: write between the \
+                     brackets what it shows\n";
+
+#[test]
+fn check_prints_a_line_for_each_mistake_and_exits_with_1() {
+    let root = folder("check");
+    file(&root, "docs/b.md", UNDESCRIBED);
+    file(&root, "docs/a.md", UNDESCRIBED);
+    file(&root, "docs/c.md", "# C\n");
+    // A page two of the paths lead to is checked once.
+    let output = check(&["docs/b.md", "docs"], &root);
+    assert_eq!(output.status.code(), Some(1));
+    let expected = format!("docs/a.md:{FOUND}docs/b.md:{FOUND}");
+    assert_eq!(stdout(&output).replace('\\', "/"), expected);
+    assert_eq!(stderr(&output), "markmot: 2 mistakes in 3 pages\n");
+    assert_eq!(read(&root.join("docs/a.md")), UNDESCRIBED);
+}
+
+#[test]
+fn check_exits_with_0_when_no_page_has_a_mistake() {
+    let root = folder("check-none");
+    file(&root, "a.md", UNFORMATTED);
+    let output = check(&["."], &root);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), "markmot: 0 mistakes in 1 page\n");
+    let json = check(&["--format", "json", "."], &root);
+    assert_eq!(
+        (json.status.code(), stdout(&json)),
+        (Some(0), "[]\n".to_owned())
+    );
+}
+
+#[test]
+fn check_exits_with_2_when_a_page_cannot_be_read_and_checks_the_others() {
+    let root = folder("check-unread");
+    file(&root, "a.md", UNDESCRIBED);
+    let output = check(&["missing.md", "a.md"], &root);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), format!("a.md:{FOUND}"));
+    let errors = stderr(&output);
+    assert!(errors.contains("missing.md: "), "{errors}");
+    assert!(
+        errors.contains("1 mistake in 1 page, 1 path not checked"),
+        "{errors}"
+    );
+    for wrong in [
+        &["-", "a.md"][..],
+        &["--format", "xml", "a.md"][..],
+        &[][..],
+    ] {
+        assert_eq!(check(wrong, &root).status.code(), Some(2), "{wrong:?}");
+    }
+}
+
+#[test]
+fn check_prints_its_findings_as_json() {
+    let root = folder("check-json");
+    file(
+        &root,
+        "a.md",
+        "# A\n\n# \"B\"\n\n<!-- markmot-ignore a\\b -->\n",
+    );
+    let output = check(&["--format", "json", "a.md"], &root);
+    assert_eq!(output.status.code(), Some(1));
+    let expected = r#"[
+  {"path": "a.md", "line": 3, "column": 1, "name": "one-title", "code": "MD025", "message": "the page has another heading of level 1, on line 1", "fix": "start it with ##, and add a # to each heading of its section"},
+  {"path": "a.md", "line": 5, "column": 1, "name": "ignore-unknown", "code": null, "message": "no check is named a\\b", "fix": "write a name that markmot explain lists, such as <!-- markmot-ignore image-description -->"}
+]
+"#;
+    assert_eq!(stdout(&output), expected);
+}
+
+#[test]
+fn check_reads_the_standard_input() {
+    let root = folder("check-pipe");
+    let output = feed(&mut markmot(&["check", "-"]), &root, UNDESCRIBED);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), format!("<stdin>:{FOUND}"));
+    assert_eq!(stderr(&output), "");
+    file(&root, "markmot.toml", "[check]\ndisable = [\"MD045\"]\n");
+    let output = feed(&mut markmot(&["check", "-"]), &root, UNDESCRIBED);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn a_settings_file_turns_checks_on_and_off() {
+    let root = folder("check-settings");
+    let text = "![](a.png)\n\n```\nb\n```\n";
+    file(&root, "own/a.md", text);
+    file(&root, "python/a.md", text);
+    file(&root, "neither/a.md", text);
+    let table = "enable = [\"MD040\"]\ndisable = [\"image-description\"]\n";
+    file(&root, "own/markmot.toml", &format!("[check]\n{table}"));
+    let python = format!("[tool.markmot.check]\n{table}");
+    file(&root, "python/pyproject.toml", &python);
+    let names = |path: &str| {
+        let output = check(&[path], &root);
+        let lines = stdout(&output);
+        let names = lines.lines().filter_map(|line| line.split(": ").nth(1));
+        names.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(names("own"), ["code-language"]);
+    assert_eq!(names("python"), ["code-language"]);
+    assert_eq!(names("neither"), ["image-description"]);
+}
+
+#[test]
+fn a_wrong_name_of_a_check_is_an_error_of_the_settings_file() {
+    let root = folder("check-wrong-settings");
+    let page = file(&root, "a.md", FORMATTED);
+    for (table, expected) in [
+        (
+            "enable = [\"none\"]",
+            "markmot.toml:2: no check is named none; markmot explain lists the checks",
+        ),
+        (
+            "enable = [\"MD045\"]\ndisable = [\"image-description\"]",
+            "markmot.toml:3: image-description is both enabled and disabled",
+        ),
+        ("enable = true", "markmot.toml:2: "),
+        ("enabled = []", "markmot.toml:2: unknown field"),
+    ] {
+        file(&root, "markmot.toml", &format!("[check]\n{table}\n"));
+        for output in [check(&["a.md"], &root), fmt(&[], &page)] {
+            assert_eq!(output.status.code(), Some(2), "{table}");
+            let errors = stderr(&output);
+            assert!(errors.contains(expected), "{table}: {errors}");
+        }
+    }
+    // A correct `[check]` table does not stop `markmot fmt`.
+    file(&root, "markmot.toml", "[check]\nenable = [\"MD040\"]\n");
+    assert_eq!(fmt(&[], &page).status.code(), Some(0));
+}
+
+/// A page of the site is checked as MkDocs shows it, and the `README.md` beside it as GitHub does.
+#[test]
+fn a_page_is_checked_as_its_site_shows_it() {
+    let root = folder("check-site");
+    let text = "See https://example.org/a.\n";
+    file(&root, "README.md", text);
+    file(&root, "docs/a.md", text);
+    file(&root, "pages/a.md", text);
+    let checked = |config: &str| {
+        file(&root, "mkdocs.yml", config);
+        let lines = stdout(&check(&["."], &root)).replace('\\', "/");
+        let paths = lines.lines().filter_map(|line| line.split(':').next());
+        paths.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(checked("site_name: a\n"), ["./docs/a.md"]);
+    assert_eq!(checked("docs_dir: pages\n"), ["./pages/a.md"]);
+    assert_eq!(
+        checked("markdown_extensions: [pymdownx.magiclink]\n"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn explain_lists_the_checks_or_describes_one() {
+    let root = folder("explain");
+    let explain = |arguments: &[&str]| {
+        let mut command = markmot(&["explain"]);
+        command.args(arguments).current_dir(&root).output().unwrap()
+    };
+    let list = stdout(&explain(&[]));
+    assert!(
+        list.contains("\nimage-description  MD045  on      An image has no description\n"),
+        "{list}"
+    );
+    let one = explain(&["image-description"]);
+    assert_eq!(one.status.code(), Some(0));
+    let text = stdout(&one);
+    assert!(
+        text.starts_with("image-description (MD045): An image has no description. It is on"),
+        "{text}"
+    );
+    assert!(
+        text.contains("With the mistake:\n\n    ![](harbour.png)\n"),
+        "{text}"
+    );
+    assert_eq!(stdout(&explain(&["md045"])), text);
+    let unknown = explain(&["none"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(stderr(&unknown).contains("no check is named none"));
+}
+
+/// `a.md` and `./a.md` are two paths of one page.
+#[test]
+fn a_page_several_paths_lead_to_is_read_once() {
+    let root = folder("paths-of-a-page");
+    let page = file(&root, "a.md", UNDESCRIBED);
+    let output = check(&["a.md", "."], &root);
+    assert_eq!(stdout(&output), format!("a.md:{FOUND}"));
+    assert_eq!(stderr(&output), "markmot: 1 mistake in 1 page\n");
+    fs::write(&page, UNFORMATTED).unwrap();
+    let mut command = command(&["--check", "a.md", "."]);
+    let output = command.current_dir(&root).output().unwrap();
+    assert_eq!(stdout(&output), "a.md\n");
+    assert_eq!(stderr(&output), "markmot: 1 page would change\n");
+}
+
+/// What `head -1` does: read a line, then close the output.
+#[test]
+fn check_stops_without_a_message_when_its_output_is_closed() {
+    let root = folder("check-closed-output");
+    file(&root, "a.md", &"![](a.png)\n\n".repeat(20_000));
+    let mut child = markmot(&["check", "a.md"])
+        .current_dir(&root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.starts_with("a.md:1:1: image-description: "), "{line}");
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), "");
 }

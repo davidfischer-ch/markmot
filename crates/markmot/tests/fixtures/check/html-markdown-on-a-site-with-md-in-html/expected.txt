@@ -1,0 +1,1 @@
+input.md:2:20: html-markdown: this Markdown is inside an HTML block and is shown as typed; fix: add the attribute markdown to the tag, such as <div markdown>

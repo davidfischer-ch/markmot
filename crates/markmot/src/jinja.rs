@@ -318,6 +318,25 @@ pub(crate) fn tags(text: &str, dialect: Option<&Dialect>) -> Option<Vec<String>>
     )
 }
 
+/// Return the byte range of each run of Jinja in `text`, read in `dialect`: none when `dialect` is
+/// `None` or mkdocs-macros does not render the page. A tag the lexer rejects is text, whatever
+/// `dialect` makes of it, and so is every tag of a page with too many of these.
+pub(crate) fn ranges(text: &str, dialect: Option<&Dialect>) -> Vec<Range<usize>> {
+    let (front_matter, body_start) = front_matter(text);
+    let Some(dialect) = dialect.filter(|dialect| dialect.renders(front_matter)) else {
+        return Vec::new();
+    };
+    let dialect = Dialect {
+        unread: UnreadJinja::Text,
+        ..dialect.clone()
+    };
+    regions(&text[body_start..], &dialect)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|region| region.start + body_start..region.end + body_start)
+        .collect()
+}
+
 /// Return `text` with each tag's stand-in replaced by the next of `tags`.
 fn restore_words<'a>(text: &str, tags: &mut impl Iterator<Item = &'a String>) -> Option<String> {
     let mut restored = String::with_capacity(text.len());

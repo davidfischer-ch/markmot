@@ -1,0 +1,3 @@
+input.md:1:1: image-description: the image has no description; fix: write between the brackets what it shows
+input.md:1:22: image-description: the image has no description; fix: write between the brackets what it shows
+input.md:3:2: image-description: the image has no description; fix: write between the brackets what it shows

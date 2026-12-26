@@ -106,6 +106,23 @@ pub(crate) fn is_table(rows: &[&str]) -> bool {
     is_well_formed(&cells) && cells[0].len() >= 2
 }
 
+/// The pipes that split a row into cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pipes {
+    /// All of them, one in a code span included, as GitHub and GitLab read a row.
+    All,
+    /// Those outside the code spans, as Python-Markdown reads it.
+    OutsideCode,
+}
+
+/// Return the count of cells of `row`, split at each of `pipes` that is not escaped.
+pub(crate) fn cell_count(row: &str, pipes: Pipes) -> usize {
+    match pipes {
+        Pipes::All => raw_cells(&row.replace('`', "'")).len(),
+        Pipes::OutsideCode => raw_cells(row).len(),
+    }
+}
+
 /// Return whether `cells` form one table: a header, a separator and rows of the header's cell
 /// count.
 fn is_well_formed(cells: &[Vec<&str>]) -> bool {
@@ -143,14 +160,14 @@ fn colons(cell: &str) -> usize {
 }
 
 /// Return whether `cell` is a cell of a separator row: dashes, with an optional colon at each end.
-fn is_separator_cell(cell: &str) -> bool {
+pub(crate) fn is_separator_cell(cell: &str) -> bool {
     let inner = cell.strip_prefix(':').unwrap_or(cell);
     let inner = inner.strip_suffix(':').unwrap_or(inner);
     !inner.is_empty() && inner.chars().all(|character| character == '-')
 }
 
 /// Split a row into its trimmed cells at each `|` neither escaped nor inside a code span.
-fn split_cells(row: &str) -> Vec<&str> {
+pub(crate) fn split_cells(row: &str) -> Vec<&str> {
     raw_cells(row)
         .into_iter()
         .map(|cell| cell.trim_matches(wrap::is_break_space))
@@ -290,6 +307,9 @@ mod tests {
 
     #[test]
     fn a_pipe_in_a_code_span_or_escaped_splits_nothing() {
-        assert_eq!(split_cells(r"| `a|b` | c\|d |"), ["`a|b`", r"c\|d"]);
+        let row = r"| `a|b` | c\|d |";
+        assert_eq!(split_cells(row), ["`a|b`", r"c\|d"]);
+        assert_eq!(cell_count(row, Pipes::OutsideCode), 2);
+        assert_eq!(cell_count(row, Pipes::All), 3);
     }
 }

@@ -1,0 +1,4 @@
+input.md:1:1: ignore-unknown: no check is named image-descripton; fix: write a name that markmot explain lists, such as <!-- markmot-ignore image-description -->
+input.md:3:1: image-description: the image has no description; fix: write between the brackets what it shows
+input.md:5:1: ignore-unknown: the comment names no check; fix: write a name that markmot explain lists, such as <!-- markmot-ignore image-description -->
+input.md:7:1: ignore-unknown: markmot has no comment markmot-ignore-line; fix: write markmot-ignore or markmot-ignore-page

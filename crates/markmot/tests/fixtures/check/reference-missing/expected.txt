@@ -1,0 +1,4 @@
+input.md:1:6: reference-missing: no line of the page defines the label [times]; fix: add a line [times]: with the address, at the end of the page
+input.md:1:30: reference-missing: no line of the page defines the label [the map]; fix: add a line [the map]: with the address, at the end of the page
+input.md:1:46: reference-missing: no line of the page defines the label [price list]; fix: add a line [price list]: with the address, at the end of the page
+input.md:4:3: reference-missing: no line of the page defines the label [Times]; fix: add a line [Times]: with the address, at the end of the page

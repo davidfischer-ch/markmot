@@ -1,0 +1,5 @@
+input.md:1:20: emphasis-spaces: a space inside the ** keeps this text from being in bold; fix: write **nine**
+input.md:1:34: emphasis-spaces: a space inside the __ keeps this text from being in bold; fix: write __ten__
+input.md:3:20: emphasis-spaces: a space inside the ** keeps this text from being in bold; fix: write **ten**
+input.md:7:1: emphasis-spaces: a space inside the ** keeps this text from being in bold; fix: write **Tickets**
+input.md:7:38: emphasis-spaces: a space inside the __ keeps this text from being in bold; fix: write __refunds__

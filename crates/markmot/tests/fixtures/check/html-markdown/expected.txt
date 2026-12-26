@@ -1,0 +1,3 @@
+input.md:2:20: html-markdown: this Markdown is inside an HTML block and is shown as typed; fix: put a blank line above it and one below it, or write it in HTML, such as <strong> for **
+input.md:6:11: html-markdown: this Markdown is inside an HTML block and is shown as typed; fix: put a blank line above it and one below it, or write it in HTML, such as <strong> for **
+input.md:11:1: html-markdown: this Markdown is inside an HTML block and is shown as typed; fix: put a blank line above it and one below it, or write it in HTML, such as <strong> for **

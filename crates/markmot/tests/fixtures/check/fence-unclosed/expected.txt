@@ -1,0 +1,1 @@
+input.md:3:1: fence-unclosed: the code block is never closed; fix: write ``` alone on a line where the code ends, indented as the opening one

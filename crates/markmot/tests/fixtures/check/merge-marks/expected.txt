@@ -1,0 +1,2 @@
+input.md:3:1: merge-marks: a merge conflict is left here, up to line 7; fix: keep one of the two versions, and delete the lines <<<<<<<, ======= and >>>>>>>
+input.md:9:1: one-title: the page has another heading of level 1, on line 1; fix: start it with ##, and add a # to each heading of its section

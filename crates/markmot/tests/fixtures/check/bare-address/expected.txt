@@ -1,0 +1,3 @@
+input.md:1:21: bare-address: this address is a link on GitHub and GitLab, but not on MkDocs; fix: write it between < and >, or as [text](address)
+input.md:1:51: bare-address: this address is a link on GitHub and GitLab, but not on MkDocs; fix: write it between < and >, or as [text](address)
+input.md:3:3: bare-address: this address is a link on GitHub and GitLab, but not on MkDocs; fix: write it between < and >, or as [text](address)

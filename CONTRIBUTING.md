@@ -1,7 +1,8 @@
 # Contributing
 
 The best way to help is to send a page that markmot gets wrong. It may render differently
-afterwards, change again on a second run, or come out ugly.
+afterwards, change again on a second run, or come out ugly. `markmot check` may also report a
+mistake that is not one.
 
 
 ## Report a page
@@ -19,7 +20,7 @@ If the page crashes markmot or takes very long, follow [SECURITY.md](SECURITY.md
 You can send a bug fix directly, with the page it fixes.
 
 Open an issue first if your change affects what markmot writes. Everyone's pages would change with
-it. For the same reason, markmot has three settings, and no fourth is planned.
+it. For the same reason, the style has three settings, and no fourth is planned.
 
 
 ## Build and test
@@ -62,6 +63,18 @@ Each test case is a folder in `crates/markmot/tests/fixtures/<kind>/`. Its name 
    that a second run changes nothing.
 3. Describe the change in `docs/style.md` or `docs/exceptions.md`, and in the changelog, under
    "Unreleased".
+
+A case of `markmot check` is a folder in `crates/markmot/tests/fixtures/check/`:
+
+| File           | Content                                                |
+|----------------|--------------------------------------------------------|
+| `input.md`     | A page with the mistake, or one that only looks wrong  |
+| `expected.txt` | What markmot should print, empty when nothing is wrong |
+| `enable.txt`   | The checks that are off by default, one on each line   |
+| `mkdocs.yml`   | Only if the case needs one                             |
+
+A false alarm is worse than a missed mistake. When you change a check, add a page that looks wrong
+and is not. Its name ends with `-kept`.
 
 The tests do not run MkDocs. If you change how lists or blocks are written, also run
 `scripts/render_sweep.py` on a folder of pages. The top of the script explains how.

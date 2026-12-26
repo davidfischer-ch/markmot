@@ -5,6 +5,8 @@
 markmot formats Markdown files without changing how they render on GitHub and GitLab.
 It also writes lists the way MkDocs needs them.
 
+It also finds mistakes, such as a code block that is never closed.
+
 markmot compares each page before and after formatting. If a block would render differently, markmot
 leaves that block as written and warns you.
 
@@ -83,9 +85,23 @@ In a folder, markmot formats the `.md` and `.markdown` files. It skips `.git`, `
 [The command] lists the exit codes, and describes how a file is replaced.
 
 
+## Find mistakes
+
+```sh
+markmot check docs            # report the mistakes, and change nothing
+markmot explain link-empty    # show why it is a mistake, with an example
+```
+
+`markmot check` reports what is most likely wrong in a page: a skipped heading level, an image
+without a description, a code block that is never closed, a table row with a cell too many.
+Each line says how to correct it. Nothing is reported when a mistake is not certain.
+
+[Find mistakes] lists the checks, and explains how to turn one off.
+
+
 ## Settings
 
-There are three. These are the defaults:
+Three settings choose the style. These are the defaults:
 
 ```toml
 line-width = 100                # false keeps the line breaks you typed
@@ -147,7 +163,9 @@ markmot = { git = "https://github.com/davidfischer-ch/markmot", default-features
 
 ## What it does not do
 
-* **It finds no mistakes.** It does not report a broken link or a skipped heading level.
+* **It checks one page at a time.** It does not report a link to a page or a website that does not
+  exist.
+* **It corrects no mistake itself.** `markmot check` only reports it.
 * **It repairs little.** Apart from nested lists on MkDocs, a page that renders wrong still does
   afterwards.
 * **It does not run MkDocs.** It follows the rules of MkDocs, but only checks the result for GitHub,
@@ -166,8 +184,8 @@ In plain CommonMark, which has no tables, the spaces inside a table change.
   renders the same. It has plugins for more syntaxes, and can format code blocks.
 * **[mdformat-mkdocs](https://github.com/KyleKing/mdformat-mkdocs)** is its plugin for MkDocs.
   It covers more of the MkDocs syntax than markmot does.
-* **[rumdl](https://rumdl.dev/)** is written in Rust and checks your pages against many rules.
-  It has an extension for VS Code. Some of its fixes change how a page renders.
+* **[rumdl](https://rumdl.dev/)** is written in Rust and checks your pages against more rules than
+  markmot does. It has an extension for VS Code. Some of its fixes change how a page renders.
 
 Choose markmot if your pages are read on GitHub or GitLab as well as on MkDocs, or if you use
 mkdocs-macros.
@@ -186,6 +204,7 @@ markmot is built with.
 
 [Apache 2.0]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-APACHE
 [Contributing]: https://github.com/davidfischer-ch/markmot/blob/main/CONTRIBUTING.md
+[Find mistakes]: https://github.com/davidfischer-ch/markmot/blob/main/docs/check.md
 [MIT]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-MIT
 [Run markmot automatically]: https://github.com/davidfischer-ch/markmot/blob/main/docs/automate.md
 [Security]: https://github.com/davidfischer-ch/markmot/blob/main/SECURITY.md

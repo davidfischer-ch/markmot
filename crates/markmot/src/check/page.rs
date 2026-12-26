@@ -1,0 +1,734 @@
+//! What a page holds, for the checks to read: its headings, its links, its code, its tables.
+//!
+//! `comrak` reads the page as GitHub does, with the math of GitLab. An admonition, a
+//! `pymdownx.details` body or a content tab is read as a text of its own, as `verify` does.
+//! Each thing found keeps its byte offset in the `Source`, and is in the order of the page.
+
+use std::ops::Range;
+use std::sync::{Arc, LazyLock};
+
+use comrak::arena_tree::NodeEdge;
+use comrak::nodes::{AstNode, LineColumn, NodeCodeBlock, NodeValue};
+use comrak::options::BrokenLinkReference;
+use comrak::{Arena, ResolvedReference, parse_document};
+use regex::Regex;
+
+use super::ignore::{self, Ignored};
+use super::source::{HIDDEN, Source, each_text, into_text, is_within, label, options, overwrite};
+use crate::blocks::is_table_separator;
+use crate::flavor::Flavor;
+use crate::verify::{Lifted, Text};
+use crate::wrap;
+
+/// The elements whose text is code or no text: nothing in them is Markdown.
+const CODE_TAGS: [&str; 9] = [
+    "code", "kbd", "math", "pre", "samp", "script", "style", "svg", "textarea",
+];
+/// What raw HTML holds beside its text: a comment, an element of `CODE_TAGS`, one never closed
+/// running to the end, or a tag.
+static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
+    let closed = CODE_TAGS.map(|name| format!(r"<{name}\b.*?</{name}\s*>"));
+    let names = CODE_TAGS.join("|");
+    Regex::new(&format!(
+        r#"(?is)<!--.*?(?:-->|\z)|{}|<(?:{names})\b.*\z|</?[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>"#,
+        closed.join("|")
+    ))
+    .expect("a valid pattern")
+});
+/// The end tag of each element of `CODE_TAGS`, then the end of a comment.
+static CODE_ENDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    CODE_TAGS
+        .iter()
+        .map(|name| format!(r"(?i)</{name}\s*>"))
+        .chain(["-->".to_owned()])
+        .map(|end| Regex::new(&end).expect("a valid pattern"))
+        .collect()
+});
+/// A heading written in HTML: its level, and its text.
+static HTML_HEADING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<h([1-6])(?:\s[^<>]*)?>(.*?)</h[1-6]\s*>").expect("a valid pattern")
+});
+
+/// A heading.
+pub(super) struct Heading {
+    /// Where it starts.
+    pub(super) offset: usize,
+    /// Its level, from 1.
+    pub(super) level: usize,
+    /// Its text, its marks left out: `HIDDEN` where a tag gives a part of it, or a comment all.
+    pub(super) text: String,
+    /// The same with the descriptions of its images.
+    pub(super) described: String,
+    /// Whether it is a heading of the page itself, in no list, quote, admonition nor raw HTML.
+    pub(super) top: bool,
+}
+
+/// A link or an image.
+pub(super) struct Link {
+    /// Its bytes, from its first bracket on.
+    pub(super) span: Range<usize>,
+    /// The address it leads to.
+    pub(super) address: String,
+    /// What it is.
+    pub(super) kind: LinkKind,
+    /// Whether nothing shows between its brackets.
+    pub(super) empty: bool,
+}
+
+/// What a `Link` is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinkKind {
+    /// `![description](address)`.
+    Image,
+    /// `[text](address)`, or a link through a label.
+    Text,
+    /// An address in angle brackets, or in the text of an `<a>`.
+    Address,
+    /// An address typed alone, which GitHub makes a link of.
+    Bare,
+}
+
+/// A code block.
+pub(super) struct Code {
+    /// Where it starts.
+    pub(super) offset: usize,
+    /// What `comrak` reads of it.
+    pub(super) node: NodeCodeBlock,
+}
+
+/// A table.
+pub(super) struct Table {
+    /// The count of its columns.
+    pub(super) columns: usize,
+    /// The bytes of each row, its header first, the line under it left out.
+    pub(super) rows: Vec<Range<usize>>,
+    /// The start of the rows a blank line parts from it.
+    pub(super) apart: Option<usize>,
+}
+
+/// A paragraph.
+pub(super) struct Paragraph {
+    /// Its bytes.
+    pub(super) span: Range<usize>,
+    /// Whether it is a paragraph of the page itself, in no list, quote nor admonition.
+    pub(super) top: bool,
+    /// Whether it holds nothing but one text in bold or in italics, a block below it.
+    pub(super) emphasis: bool,
+}
+
+/// What a page opens on, comments left out.
+pub(super) struct First {
+    /// Where it starts.
+    pub(super) offset: usize,
+    /// Whether it is a heading of level 1.
+    pub(super) title: bool,
+}
+
+/// A page read.
+pub(super) struct Page<'a> {
+    /// How its site reads it.
+    pub(super) flavor: &'a Flavor,
+    /// Its text and its lines.
+    pub(super) source: Source,
+    /// Its text with its code and its tags `HIDDEN`.
+    pub(super) visible: String,
+    /// The same with its links, the marks of its emphasis and its escaped characters `HIDDEN` too:
+    /// what is left of Markdown in it was not read as Markdown.
+    pub(super) prose: String,
+    /// The bytes of each paragraph, heading and table cell.
+    pub(super) leaves: Vec<Range<usize>>,
+    /// Its headings.
+    pub(super) headings: Vec<Heading>,
+    /// Its links and its images.
+    pub(super) links: Vec<Link>,
+    /// Its code blocks.
+    pub(super) codes: Vec<Code>,
+    /// The bytes of each block of raw HTML, a comment included.
+    pub(super) html: Vec<Range<usize>>,
+    /// Its tables.
+    pub(super) tables: Vec<Table>,
+    /// Its paragraphs.
+    pub(super) paragraphs: Vec<Paragraph>,
+    /// What it opens on, `None` when it is empty or when that may come from elsewhere.
+    pub(super) first: Option<First>,
+    /// The checks its comments leave out.
+    pub(super) ignored: Ignored,
+}
+
+impl<'a> Page<'a> {
+    /// Return the page `text` read in `flavor`.
+    pub(super) fn of(text: &str, flavor: &'a Flavor) -> Self {
+        let source = Source::of(text, flavor);
+        let mut reader = Reader::new(&source);
+        each_text(&source.text, flavor.containers, |text, lifted, depth| {
+            reader.read(text, lifted, depth == 0);
+        });
+        let Reader {
+            visible,
+            prose,
+            mut leaves,
+            mut headings,
+            mut links,
+            mut codes,
+            mut html,
+            mut tables,
+            mut paragraphs,
+            first,
+            ignored,
+            ..
+        } = reader;
+        leaves.sort_by_key(|leaf| leaf.start);
+        headings.sort_by_key(|heading| heading.offset);
+        links.sort_by_key(|link| link.span.start);
+        codes.sort_by_key(|code| code.offset);
+        html.sort_by_key(|block| block.start);
+        tables.sort_by_key(|table| table.rows.first().map(|row| row.start));
+        paragraphs.sort_by_key(|paragraph| paragraph.span.start);
+        let mut page = Self {
+            flavor,
+            visible: into_text(visible),
+            prose: into_text(prose),
+            source,
+            leaves,
+            headings,
+            links,
+            codes,
+            html,
+            tables,
+            paragraphs,
+            first,
+            ignored,
+        };
+        page.hide_code_elements();
+        page.hide_escapes();
+        page.ignored.sort();
+        page
+    }
+
+    /// Leave out what is in a code element or a comment that a block of raw HTML opens and does not
+    /// close: a blank line ends the block, not the element.
+    fn hide_code_elements(&mut self) {
+        let mut covered: Vec<Range<usize>> = Vec::new();
+        // The elements no end tag closes past the place it was last looked for.
+        let mut endless = [false; CODE_TAGS.len() + 1];
+        for block in &self.html {
+            if covered.last().is_some_and(|last| block.start < last.end) {
+                continue;
+            }
+            let text = &self.source.text[block.clone()];
+            let Some(last) = MARKUP.find_iter(text).last() else {
+                continue;
+            };
+            let markup = last.as_str();
+            let (tag, closed) = if markup.starts_with("<!--") {
+                (CODE_TAGS.len(), markup.ends_with("-->"))
+            } else {
+                let name = tag_name(markup);
+                let Some(tag) = CODE_TAGS.iter().position(|known| *known == name) else {
+                    continue;
+                };
+                (tag, ends_with_tag(markup, &name))
+            };
+            if last.end() < text.len() || closed || endless[tag] {
+                continue;
+            }
+            match CODE_ENDS[tag].find_at(&self.source.text, block.end) {
+                Some(end) => covered.push(block.end..end.end()),
+                None => endless[tag] = true,
+            }
+        }
+        if covered.is_empty() {
+            return;
+        }
+        let mut masks = [&mut self.visible, &mut self.prose].map(std::mem::take);
+        for mask in &mut masks {
+            let mut bytes = std::mem::take(mask).into_bytes();
+            for range in &covered {
+                overwrite(&mut bytes, range.clone(), HIDDEN);
+            }
+            *mask = into_text(bytes);
+        }
+        [self.visible, self.prose] = masks;
+        let is_text = |offset: usize| !is_within(&covered, offset);
+        self.leaves.retain(|leaf| is_text(leaf.start));
+        self.headings.retain(|heading| is_text(heading.offset));
+        self.links.retain(|link| is_text(link.span.start));
+        self.codes.retain(|code| is_text(code.offset));
+        self.html.retain(|block| is_text(block.start));
+        self.tables
+            .retain(|table| table.rows.first().is_some_and(|row| is_text(row.start)));
+        self.paragraphs
+            .retain(|paragraph| is_text(paragraph.span.start));
+    }
+
+    /// Hide the escaped characters of the text, and the lines of a paragraph that are no prose: a
+    /// definition of an abbreviation, an object mkdocstrings documents and its options.
+    fn hide_escapes(&mut self) {
+        let mut bytes = std::mem::take(&mut self.prose).into_bytes();
+        for leaf in &self.leaves {
+            let mut at = leaf.start;
+            while at < leaf.end {
+                if bytes[at] == b'\\' && bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) {
+                    bytes[at..at + 2].fill(HIDDEN);
+                    at += 1;
+                }
+                at += 1;
+            }
+        }
+        for paragraph in &self.paragraphs {
+            let text = &self.source.text[paragraph.span.clone()];
+            if text.starts_with(":::") {
+                overwrite(&mut bytes, paragraph.span.clone(), HIDDEN);
+                continue;
+            }
+            let mut start = paragraph.span.start;
+            for line in text.split('\n') {
+                if wrap::ABBREVIATION.is_match(line.trim_start()) {
+                    overwrite(&mut bytes, start..start + line.len(), HIDDEN);
+                }
+                start += line.len() + 1;
+            }
+        }
+        self.prose = into_text(bytes);
+    }
+
+    /// Return the parts of each line of `text`, a mask of the page, that a paragraph, a heading or
+    /// a table cell holds, each with its offset.
+    pub(super) fn lines_of<'t>(&self, text: &'t str) -> impl Iterator<Item = (usize, &'t str)> {
+        self.leaves.iter().flat_map(|leaf| {
+            let mut start = leaf.start;
+            text[leaf.clone()].split('\n').map(move |line| {
+                let offset = start;
+                start += line.len() + 1;
+                (offset, line)
+            })
+        })
+    }
+
+    /// Return whether the bytes of `range` hold a part of a Jinja tag.
+    pub(super) fn holds_jinja(&self, range: Range<usize>) -> bool {
+        self.source.text.as_bytes()[range].contains(&HIDDEN)
+    }
+}
+
+/// Return the bytes of the comments, the tags and the code elements of `html`.
+pub(super) fn markup(html: &str) -> impl Iterator<Item = Range<usize>> {
+    MARKUP.find_iter(html).map(|found| found.range())
+}
+
+/// The reading of a page, one text of it after the other.
+struct Reader<'a> {
+    /// The page.
+    source: &'a Source,
+    /// The bytes of `Page::visible`.
+    visible: Vec<u8>,
+    /// The bytes of `Page::prose`.
+    prose: Vec<u8>,
+    /// As `Page` holds them, in no order.
+    leaves: Vec<Range<usize>>,
+    /// As `Page` holds them, in no order.
+    headings: Vec<Heading>,
+    /// As `Page` holds them, in no order.
+    links: Vec<Link>,
+    /// As `Page` holds them, in no order.
+    codes: Vec<Code>,
+    /// As `Page` holds them, in no order.
+    html: Vec<Range<usize>>,
+    /// As `Page` holds them, in no order.
+    tables: Vec<Table>,
+    /// As `Page` holds them, in no order.
+    paragraphs: Vec<Paragraph>,
+    /// As `Page` holds it.
+    first: Option<First>,
+    /// As `Page` holds it.
+    ignored: Ignored,
+}
+
+/// The inline nodes of a leaf read so far.
+#[derive(Default)]
+struct Inline {
+    /// Where the last link read ends: what it holds is hidden with it.
+    linked: usize,
+    /// The count of `<a>` elements open.
+    anchors: usize,
+    /// Where the code element open starts, and the count of links read before it.
+    code: Option<(usize, usize)>,
+}
+
+impl<'a> Reader<'a> {
+    /// Return the reading of `source` before its first text.
+    fn new(source: &'a Source) -> Self {
+        Self {
+            source,
+            visible: source.text.clone().into_bytes(),
+            prose: source.text.clone().into_bytes(),
+            leaves: Vec::new(),
+            headings: Vec::new(),
+            links: Vec::new(),
+            codes: Vec::new(),
+            html: Vec::new(),
+            tables: Vec::new(),
+            paragraphs: Vec::new(),
+            first: None,
+            ignored: Ignored::default(),
+        }
+    }
+
+    /// Read `text`, lifted from the page, the containers `lifted` out of it in turn. It is the page
+    /// itself when `whole`.
+    fn read(&mut self, text: &Text, lifted: &[Lifted], whole: bool) {
+        for container in lifted {
+            let title = self.source.lines[container.number - 1].clone();
+            overwrite(&mut self.prose, title, HIDDEN);
+        }
+        let mut joined = text.lines.join("\n");
+        joined.push('\n');
+        let source = self.source;
+        let resolve = |link: BrokenLinkReference| {
+            let address = source.definitions.get(&label(link.original))?;
+            Some(ResolvedReference::new(address.as_str(), ""))
+        };
+        let mut options = options();
+        options.parse.broken_link_callback = Some(Arc::new(resolve));
+        let arena = Arena::new();
+        let root = parse_document(&arena, &joined, &options);
+        if whole {
+            self.first = self.first_block(root, text);
+        }
+        let mut inline = Inline::default();
+        let mut ignoring = ignore::Pending::default();
+        for node in root.descendants().skip(1) {
+            if node.data().value.block() {
+                let span = self.span(node, text);
+                let lines = self.source.line_of(span.start)..=last_line(node, text, lifted);
+                let comment = matches!(node.data().value, NodeValue::HtmlBlock(_))
+                    .then(|| &self.source.text[span.clone()]);
+                ignoring.read(comment, span.start, lines, &mut self.ignored);
+                inline = Inline::default();
+                self.read_block(node, span, text, whole);
+            } else {
+                self.read_inline(node, text, &mut inline);
+            }
+        }
+    }
+
+    /// Return what the page opens on, `root` being its tree and `text` its text.
+    fn first_block<'t>(&self, root: &'t AstNode<'t>, text: &Text) -> Option<First> {
+        let first = root.children().find(|node| {
+            !matches!(&node.data().value, NodeValue::HtmlBlock(html) if html.block_type == 2)
+        })?;
+        let span = self.span(first, text);
+        let line = &self.source.lines[self.source.line_of(span.start)];
+        if self.source.injects(0..line.end + 1) {
+            return None;
+        }
+        let value = &first.data().value;
+        let title = if let NodeValue::HtmlBlock(html) = value {
+            html.literal.to_ascii_lowercase().contains("<h1")
+        } else {
+            matches!(value, NodeValue::Heading(heading) if heading.level == 1)
+        };
+        Some(First {
+            offset: span.start,
+            title,
+        })
+    }
+
+    /// Return the offset in the page of `position` in `text`.
+    fn offset(&self, position: LineColumn, text: &Text) -> usize {
+        let index = position.line.saturating_sub(1);
+        let (Some(line), Some(&number)) = (text.lines.get(index), text.numbers.get(index)) else {
+            return self.source.text.len();
+        };
+        let range = &self.source.lines[number - 1];
+        // A line lifted from the page is the end of the line typed.
+        let lifted = range.len().saturating_sub(line.len());
+        let offset = range.start + lifted + position.column.saturating_sub(1);
+        self.source.text.floor_char_boundary(offset.min(range.end))
+    }
+
+    /// Return the bytes of `node`, read in `text`.
+    fn span<'t>(&self, node: &'t AstNode<'t>, text: &Text) -> Range<usize> {
+        let position = node.data().sourcepos;
+        let start = self.offset(position.start, text);
+        // The position of the end is that of the last byte.
+        let end = self.offset(position.end.column_add(1), text);
+        let end = self.source.text.ceil_char_boundary(end);
+        start..end.max(start)
+    }
+
+    /// Read the block `node` of `text`, its bytes being `span`, in the page itself when `whole`.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "comrak's `NodeValue`, read for the blocks a check is about"
+    )]
+    fn read_block<'t>(
+        &mut self,
+        node: &'t AstNode<'t>,
+        span: Range<usize>,
+        text: &Text,
+        whole: bool,
+    ) {
+        let parent = node.parent();
+        let top = whole
+            && parent.is_some_and(|parent| matches!(parent.data().value, NodeValue::Document));
+        match &node.data().value {
+            NodeValue::Heading(heading) => {
+                let (text, described) = texts_of(node);
+                self.headings.push(Heading {
+                    offset: span.start,
+                    level: usize::from(heading.level),
+                    text,
+                    described,
+                    top,
+                });
+                self.leaves.push(span);
+            }
+            NodeValue::Paragraph => {
+                let mut children = node.children();
+                let emphasis = children.next().is_some_and(|child| is_emphasis(child))
+                    && children.next().is_none()
+                    && node.next_sibling().is_some();
+                self.paragraphs.push(Paragraph {
+                    span: span.clone(),
+                    top,
+                    emphasis,
+                });
+                self.leaves.push(span);
+            }
+            NodeValue::TableCell => self.leaves.push(span),
+            NodeValue::Table(table) => {
+                let rows = node.children().map(|row| self.span(row, text)).collect();
+                self.tables.push(Table {
+                    columns: table.num_columns,
+                    rows,
+                    apart: self.rows_apart(node, text),
+                });
+            }
+            NodeValue::CodeBlock(code) => {
+                self.hide(span.clone());
+                self.codes.push(Code {
+                    offset: span.start,
+                    node: (**code).clone(),
+                });
+            }
+            NodeValue::MathBlock(_) => self.hide(span),
+            NodeValue::HtmlBlock(_) => {
+                let html = &self.source.text[span.clone()];
+                for heading in HTML_HEADING.captures_iter(html) {
+                    let whole = heading.get(0).expect("group 0 is the whole match");
+                    let text = MARKUP.replace_all(&heading[2], "").into_owned();
+                    self.headings.push(Heading {
+                        offset: span.start + whole.start(),
+                        level: heading[1].parse().expect("the pattern takes a digit"),
+                        described: text.clone(),
+                        text,
+                        top: false,
+                    });
+                }
+                for range in markup(html) {
+                    let range = span.start + range.start..span.start + range.end;
+                    overwrite(&mut self.visible, range, HIDDEN);
+                }
+                overwrite(&mut self.prose, span.clone(), HIDDEN);
+                self.html.push(span);
+            }
+            _ => {}
+        }
+    }
+
+    /// Return the start of the rows a blank line parts from the table `node` of `text`: the
+    /// paragraph under it, each line of which stands between two pipes, none under a header.
+    fn rows_apart<'t>(&self, node: &'t AstNode<'t>, text: &Text) -> Option<usize> {
+        let next = node.next_sibling()?;
+        if !matches!(next.data().value, NodeValue::Paragraph) {
+            return None;
+        }
+        let span = self.span(next, text);
+        self.source.text[span.clone()]
+            .split('\n')
+            .all(|line| {
+                let line = line.trim_matches([' ', '\t', '>']);
+                line.len() > 1
+                    && line.starts_with('|')
+                    && line.ends_with('|')
+                    && !is_table_separator(line)
+            })
+            .then_some(span.start)
+    }
+
+    /// Read the inline `node` of `text`, `inline` holding what was read of its leaf.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "comrak's `NodeValue`, read for the inline nodes a check is about"
+    )]
+    fn read_inline<'t>(&mut self, node: &'t AstNode<'t>, text: &Text, inline: &mut Inline) {
+        let span = self.span(node, text);
+        match &node.data().value {
+            NodeValue::Code(_) | NodeValue::Math(_) => self.hide(span),
+            NodeValue::HtmlInline(tag) => {
+                self.hide(span.clone());
+                self.read_tag(tag, &span, inline);
+            }
+            NodeValue::Image(link) => {
+                self.read_link(node, &link.url, span, LinkKind::Image, inline);
+            }
+            NodeValue::Link(link) => {
+                let kind = match self.source.text.as_bytes().get(span.start) {
+                    Some(b'[') => LinkKind::Text,
+                    Some(b'<') => LinkKind::Address,
+                    _ if inline.anchors > 0 => LinkKind::Address,
+                    _ => LinkKind::Bare,
+                };
+                self.read_link(node, &link.url, span, kind, inline);
+            }
+            NodeValue::Emph(_) => self.hide_ends(&span, 1),
+            NodeValue::Strong(_) => self.hide_ends(&span, 2),
+            _ => {}
+        }
+    }
+
+    /// Read the inline `tag`, its bytes being `span`: what a code element holds is hidden with it.
+    fn read_tag(&mut self, tag: &str, span: &Range<usize>, inline: &mut Inline) {
+        let closing = tag.starts_with("</");
+        let name = tag_name(tag);
+        if name == "a" {
+            inline.anchors = if closing {
+                inline.anchors.saturating_sub(1)
+            } else {
+                inline.anchors + 1
+            };
+        } else if CODE_TAGS.contains(&name.as_str()) {
+            if !closing {
+                inline.code.get_or_insert((span.end, self.links.len()));
+            } else if let Some((start, links)) = inline.code.take() {
+                self.hide(start..span.start);
+                self.links.truncate(links);
+            }
+        }
+    }
+
+    /// Read the link or the image `node` to `address`, its bytes being `span`.
+    fn read_link<'t>(
+        &mut self,
+        node: &'t AstNode<'t>,
+        address: &str,
+        span: Range<usize>,
+        kind: LinkKind,
+        inline: &mut Inline,
+    ) {
+        let empty = node.children().all(|child| {
+            let value = &child.data().value;
+            matches!(value, NodeValue::Text(text) if text.trim().is_empty())
+                || matches!(value, NodeValue::SoftBreak | NodeValue::LineBreak)
+        });
+        self.links.push(Link {
+            span: span.clone(),
+            address: address.to_owned(),
+            kind,
+            empty,
+        });
+        if span.end > inline.linked {
+            inline.linked = span.end;
+            overwrite(&mut self.prose, span, HIDDEN);
+        }
+    }
+
+    /// Hide the bytes of `span` from every check of the text.
+    fn hide(&mut self, span: Range<usize>) {
+        overwrite(&mut self.visible, span.clone(), HIDDEN);
+        overwrite(&mut self.prose, span, HIDDEN);
+    }
+
+    /// Hide the marks of an emphasis, `count` characters at each end of `span`.
+    fn hide_ends(&mut self, span: &Range<usize>, count: usize) {
+        if span.len() > 2 * count {
+            overwrite(&mut self.prose, span.start..span.start + count, HIDDEN);
+            overwrite(&mut self.prose, span.end - count..span.end, HIDDEN);
+        }
+    }
+}
+
+/// Return the index of the last line of the block `node`, read in `text`: the last one of the
+/// container of `lifted` standing on its last line, if one does.
+fn last_line<'t>(node: &'t AstNode<'t>, text: &Text, lifted: &[Lifted]) -> usize {
+    let last = node.data().sourcepos.end.line;
+    let index = last
+        .saturating_sub(1)
+        .min(text.numbers.len().saturating_sub(1));
+    let number = text.numbers.get(index).copied().unwrap_or(1);
+    let container = lifted.binary_search_by_key(&number, |container| container.number);
+    let body = container
+        .ok()
+        .and_then(|found| lifted[found].body.numbers.last());
+    body.copied().unwrap_or(number) - 1
+}
+
+/// Return the name of the element `tag` opens or closes, in lower case, empty for a comment.
+fn tag_name(tag: &str) -> String {
+    tag.trim_start_matches(['<', '/'])
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
+/// Return whether `markup` ends with the end tag of the element `name`.
+fn ends_with_tag(markup: &str, name: &str) -> bool {
+    markup.rfind("</").is_some_and(|start| {
+        let tag = markup[start + 2..].trim_end_matches('>').trim_end();
+        tag.eq_ignore_ascii_case(name)
+    })
+}
+
+/// Return whether `node` is a text in bold or in italics.
+fn is_emphasis<'t>(node: &'t AstNode<'t>) -> bool {
+    matches!(node.data().value, NodeValue::Emph(_) | NodeValue::Strong(_))
+}
+
+/// Return the text of the heading `node`, its marks and its images left out, then the same with the
+/// descriptions of its images. Both are `HIDDEN` when it is a comment alone: a site may put a text
+/// in its place.
+fn texts_of<'t>(node: &'t AstNode<'t>) -> (String, String) {
+    let (mut text, mut described) = (String::new(), String::new());
+    let mut comment = false;
+    // The count of images open.
+    let mut images = 0_usize;
+    for edge in node.traverse() {
+        let node = match edge {
+            NodeEdge::Start(node) => node,
+            NodeEdge::End(node) => {
+                if matches!(node.data().value, NodeValue::Image(_)) {
+                    images -= 1;
+                }
+                continue;
+            }
+        };
+        let value = &node.data().value;
+        let written = if let NodeValue::Text(written) = value {
+            written.as_ref()
+        } else if let NodeValue::Code(code) = value {
+            &code.literal
+        } else if let NodeValue::Math(math) = value {
+            &math.literal
+        } else if matches!(value, NodeValue::SoftBreak | NodeValue::LineBreak) {
+            " "
+        } else {
+            if matches!(value, NodeValue::Image(_)) {
+                images += 1;
+            } else if let NodeValue::HtmlInline(tag) = value {
+                comment |= tag.starts_with("<!--");
+            }
+            continue;
+        };
+        described.push_str(written);
+        if images == 0 {
+            text.push_str(written);
+        }
+    }
+    if comment && described.trim().is_empty() {
+        text.push(char::from(HIDDEN));
+        described.push(char::from(HIDDEN));
+    }
+    (text, described)
+}

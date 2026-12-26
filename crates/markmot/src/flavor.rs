@@ -10,6 +10,8 @@ use crate::yaml::{self, Node};
 
 /// The key of a `mkdocs.yml` naming the file it inherits from.
 const INHERIT: &str = "INHERIT";
+/// The key naming the folder of the pages.
+const DOCS_DIR: &str = "docs_dir";
 
 /// The containers whose extension a site enables. A title whose extension is off opens a
 /// paragraph, and its body is indented code.
@@ -66,6 +68,18 @@ pub enum Extension {
     Tabbed,
 }
 
+/// What the checks read of a MkDocs site, beside its layout.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Site {
+    /// Whether `pymdownx.magiclink` makes a link of a bare address.
+    pub(crate) magiclink: bool,
+    /// Whether a page may use a link or a footnote defined outside it: by `mkdocstrings` or
+    /// `autorefs`, or in a file `pymdownx.snippets` appends to every page.
+    pub(crate) defines_elsewhere: bool,
+    /// Whether the site sets how `toc` makes an anchor of a heading.
+    pub(crate) own_anchors: bool,
+}
+
 /// How a project's site reads its pages: the Jinja of mkdocs-macros, `md_in_html` and the
 /// containers its `mkdocs.yml` enables.
 ///
@@ -88,6 +102,8 @@ pub struct Flavor {
     pub(crate) md_in_html: bool,
     /// The containers its extensions enable.
     pub(crate) containers: Containers,
+    /// The MkDocs site the page is part of, `None` for a page of no site.
+    pub(crate) site: Option<Site>,
 }
 
 impl Default for Flavor {
@@ -98,6 +114,7 @@ impl Default for Flavor {
             jinja: Some(Dialect::default()),
             md_in_html: true,
             containers: Containers::ALL,
+            site: None,
         }
         .unread_jinja(UnreadJinja::Text)
     }
@@ -111,6 +128,7 @@ impl Flavor {
             jinja: None,
             md_in_html: false,
             containers: Containers::NONE,
+            site: None,
         }
     }
 
@@ -145,6 +163,14 @@ impl Flavor {
         if let Some(dialect) = &mut self.jinja {
             dialect.unread = unread;
         }
+        self
+    }
+
+    /// Return the flavor of a page the site does not show, such as the `README.md` beside its
+    /// `mkdocs.yml`: read in the same way, and checked as a page of GitHub or GitLab.
+    #[must_use]
+    pub fn outside_site(mut self) -> Self {
+        self.site = None;
         self
     }
 
@@ -207,6 +233,18 @@ impl SiteConfig {
             })
     }
 
+    /// Return the folder of the pages, from the folder of the file: `docs` unless `docs_dir` sets
+    /// another one, `None` when that one cannot be told, as for an environment variable without a
+    /// default.
+    #[must_use]
+    pub fn docs_dir(&self) -> Option<&str> {
+        let folder = value_of(&self.document, DOCS_DIR).ok()?;
+        if *folder == Node::Null {
+            return Some("docs");
+        }
+        folder.as_text()
+    }
+
     /// Return the configuration over `parent`, the one it inherits from, as MkDocs merges the two:
     /// mappings key by key, any other value whole. `INHERIT` is then the one of `parent`.
     #[must_use]
@@ -220,8 +258,9 @@ impl SiteConfig {
         }
     }
 
-    /// Return the flavor the configuration sets: its `macros` plugin unless it is disabled, a page
-    /// whose Jinja the lexer rejects being refused, and the extensions `markdown_extensions` holds.
+    /// Return the flavor of the pages of the site: its `macros` plugin unless it is disabled, a
+    /// page whose Jinja the lexer rejects being refused, and the extensions `markdown_extensions`
+    /// holds.
     /// The aggregate extensions (`extra`, `pymdownx.extra`) hold `md_in_html` and no container.
     ///
     /// No environment variable is read: an `!ENV` stands for its default. The Jinja is read where
@@ -247,6 +286,19 @@ impl SiteConfig {
             .find(|(name, settings)| *name == "macros" && !is_disabled(settings));
         let extensions = entries(&self.document, "markdown_extensions")?;
         let listed = |wanted: &[&str]| extensions.iter().any(|(name, _)| wanted.contains(name));
+        // Whether the settings of one of the extensions `wanted` hold `key`, whatever its value.
+        let sets = |wanted: &[&str], key: &str| {
+            extensions
+                .iter()
+                .filter(|(name, _)| wanted.contains(name))
+                .filter_map(|(_, settings)| settings.value().ok())
+                .any(|settings| settings.get(key).is_some())
+        };
+        let runs = |wanted: &[&str]| {
+            plugins
+                .iter()
+                .any(|(name, settings)| wanted.contains(name) && !is_disabled(settings))
+        };
         Ok(Flavor {
             jinja: macros
                 .map(|(_, config)| Dialect::from_config(config))
@@ -263,6 +315,14 @@ impl SiteConfig {
                 details: listed(&["pymdownx.details"]),
                 tabbed: listed(&["pymdownx.tabbed"]),
             },
+            site: Some(Site {
+                magiclink: listed(&["pymdownx.magiclink"]),
+                defines_elsewhere: runs(&["autorefs", "mkdocstrings"])
+                    || sets(&["pymdownx.snippets"], "auto_append"),
+                own_anchors: ["slugify", "separator"]
+                    .iter()
+                    .any(|key| sets(&["toc", "markdown.extensions.toc"], key)),
+            }),
         })
     }
 }
@@ -639,6 +699,38 @@ mod tests {
             let error = Flavor::plain().with_jinja(with(wrong)).unwrap_err();
             assert_eq!(error, SiteError::Delimiters, "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn a_site_gives_what_the_checks_read_of_it() {
+        let site = |config: &str| Flavor::from_mkdocs(config).unwrap().site.unwrap();
+        let plain = site("markdown_extensions: [toc, pymdownx.snippets]\nplugins: [search]\n");
+        assert!(!plain.magiclink && !plain.defines_elsewhere && !plain.own_anchors);
+        assert!(site("markdown_extensions: [pymdownx.magiclink]\n").magiclink);
+        assert!(site("plugins: [{mkdocstrings: {}}]\n").defines_elsewhere);
+        assert!(!site("plugins: [{autorefs: {enabled: false}}]\n").defines_elsewhere);
+        let appended = "markdown_extensions: [{pymdownx.snippets: {auto_append: [a.md]}}]\n";
+        assert!(site(appended).defines_elsewhere);
+        let slugs = "markdown_extensions:\n  - toc:\n      slugify: !!python/name:a.b\n";
+        assert!(site(slugs).own_anchors);
+        assert!(site("markdown_extensions: [{toc: {separator: _}}]\n").own_anchors);
+        assert!(Flavor::default().site.is_none() && Flavor::plain().site.is_none());
+        let beside = Flavor::from_mkdocs("plugins: []\n").unwrap().outside_site();
+        assert!(beside.site.is_none());
+    }
+
+    #[test]
+    fn the_folder_of_the_pages_is_docs_unless_it_is_set() {
+        let folder = |config: &str| {
+            let config = SiteConfig::parse(config).unwrap();
+            config.docs_dir().map(str::to_owned)
+        };
+        assert_eq!(folder("site_name: a\n").as_deref(), Some("docs"));
+        assert_eq!(
+            folder("docs_dir: src/pages\n").as_deref(),
+            Some("src/pages")
+        );
+        assert_eq!(folder("docs_dir: !ENV PAGES\n"), None);
     }
 
     #[test]

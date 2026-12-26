@@ -1,0 +1,301 @@
+//! The anchors of a page: those GitHub, GitLab and Python-Markdown's `toc` make of its headings,
+//! and those it sets itself.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+use comrak::Anchorizer;
+use regex::Regex;
+
+use super::page::Page;
+use super::source::HIDDEN;
+
+/// An anchor the page sets: `{ #name }` of `attr_list`, the attribute `id` or `name` of a tag, the
+/// `id:` of a block of `pymdownx.blocks`, or `(name)=` alone on its line.
+static SET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?im)\{:?[^{}\n]*?#([^\s{}]+)|\b(?:id|name)\s*[=:]\s*["']?([^\s"'<>{}]+)|^\(([^()\s]+)\)=\s*$"#,
+    )
+    .expect("a valid pattern")
+});
+/// A line opening on `#`, which is a heading to one renderer at least, or the title of a content
+/// tab: its text.
+static TITLE_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^[ \t>]*(?:#{1,6}(.+)|===[!+]* +"(.*)" *)$"#).expect("a valid pattern")
+});
+/// The short name of an emoji or of an icon: one renderer at least leaves it out of the anchor.
+static SHORT_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r":[\w+-]+:").expect("a valid pattern"));
+/// A line of a file on GitHub, or several.
+static CODE_LINES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^L[0-9]+(?:C[0-9]+)?(?:-L?[0-9]+(?:C[0-9]+)?)?$").expect("a valid pattern")
+});
+/// The attribute list a heading ends on.
+static ATTRIBUTES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s*\{:?[^{}]*\}\s*$").expect("a valid pattern"));
+/// An anchor with the number of a heading repeated.
+static NUMBERED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*)[-_]([0-9]{1,6})$").expect("a valid pattern"));
+/// The anchors of a footnote and of its reference, a number or a label after each.
+const FOOTNOTES: [&str; 4] = ["fn:", "fnref:", "fn-", "fnref-"];
+/// The Latin letters with an accent, by the letter Python-Markdown makes of each.
+#[rustfmt::skip]
+const ACCENTS: [(char, &str); 25] = [
+    ('a', "àáâãäåāăą"), ('c', "çćĉċč"), ('d', "ď"), ('e', "èéêëēĕėęě"), ('g', "ĝğġģ"), ('h', "ĥ"),
+    ('i', "ìíîïĩīĭį"), ('j', "ĵ"), ('k', "ķ"), ('l', "ĺļľ"), ('n', "ñńņň"), ('o', "òóôõöōŏőơ"),
+    ('r', "ŕŗř"), ('s', "śŝşšș"), ('t', "ţťț"), ('u', "ùúûüũūŭůűųư"), ('w', "ŵ"), ('y', "ýÿŷ"),
+    ('z', "źżž"), ('1', "¹"), ('2', "²"), ('3', "³"),
+    // The letters it leaves out.
+    ('\0', "æœøßđħłŧıþð"), ('-', "\u{a0}\u{202f}"), ('.', "·…"),
+];
+
+/// The anchors of a page.
+pub(super) struct Anchors {
+    /// Every anchor known.
+    known: HashSet<String>,
+    /// The same in lower case.
+    lowered: HashSet<String>,
+    /// For each anchor made of a heading, the count of headings giving it.
+    counts: HashMap<String, usize>,
+    /// The same for the letters and the digits of each anchor.
+    letter_counts: HashMap<String, usize>,
+    /// The anchor to write for the first heading of each text, by the letters and the digits of
+    /// each anchor it gives.
+    letters: HashMap<String, String>,
+    /// The letters and the digits of each heading with those of a content tab under it: the site
+    /// may make one anchor of both.
+    tabs: HashSet<String>,
+    /// Whether a heading gives an anchor that cannot be told.
+    unsure: bool,
+    /// Whether the site makes anchors in a way of its own: only letters and digits compare.
+    own: bool,
+    /// Whether an anchor in capitals is another one: MkDocs tells them apart, and GitHub does not.
+    case: bool,
+}
+
+impl Anchors {
+    /// Return the anchors of `page`.
+    pub(super) fn of(page: &Page) -> Self {
+        let mut anchors = Self {
+            known: HashSet::new(),
+            lowered: HashSet::new(),
+            counts: HashMap::new(),
+            letter_counts: HashMap::new(),
+            letters: HashMap::new(),
+            tabs: HashSet::new(),
+            unsure: false,
+            own: page.flavor.site.is_some_and(|site| site.own_anchors),
+            case: page.flavor.site.is_some(),
+        };
+        for heading in &page.headings {
+            anchors.unsure |= heading.text.contains(char::from(HIDDEN));
+            let mut made = Vec::new();
+            for text in [&heading.text, &heading.described] {
+                made.extend(anchors.made_of(&ATTRIBUTES.replace(text, "")));
+                made.extend(anchors.made_of(text));
+            }
+            made.sort_unstable();
+            made.dedup();
+            let shown = ATTRIBUTES.replace(&heading.text, "");
+            let right = if anchors.case {
+                anchors.on_mkdocs(&SHORT_NAME.replace_all(&shown, ""))
+            } else {
+                on_github(&shown)
+            };
+            let mut spelled: Vec<String> = made.iter().map(|anchor| letters(anchor)).collect();
+            spelled.sort_unstable();
+            spelled.dedup();
+            for anchor in made {
+                *anchors.counts.entry(anchor).or_default() += 1;
+            }
+            for letters in spelled {
+                let entry = anchors.letters.entry(letters.clone());
+                entry.or_insert_with(|| right.clone());
+                *anchors.letter_counts.entry(letters).or_default() += 1;
+            }
+        }
+        for range in &page.source.lines {
+            let Some(captures) = TITLE_LINE.captures(&page.visible[range.clone()]) else {
+                continue;
+            };
+            if let Some(tab) = captures.get(2) {
+                let above = page
+                    .headings
+                    .partition_point(|above| above.offset < range.start);
+                if let Some(heading) = above.checked_sub(1).map(|index| &page.headings[index]) {
+                    let both = format!("{}{}", heading.text, tab.as_str());
+                    anchors.tabs.insert(letters(&both));
+                }
+            }
+            let title = captures.get(1).or(captures.get(2));
+            let title = title.map_or("", |title| title.as_str().trim_end_matches('#'));
+            let made = anchors.made_of(title);
+            anchors.known.extend(made);
+        }
+        for captures in SET.captures_iter(&page.source.text) {
+            let set = (1..=3).find_map(|group| captures.get(group));
+            anchors.known.extend(set.map(|set| settled(set.as_str())));
+        }
+        anchors.lowered = anchors.known.iter().map(|set| set.to_lowercase()).collect();
+        anchors
+    }
+
+    /// Return the anchors the renderers make of a heading of text `text`, with and without its
+    /// short names of emojis.
+    fn made_of(&mut self, text: &str) -> Vec<String> {
+        let mut made = self.made_of_plain(text);
+        if let Cow::Owned(text) = SHORT_NAME.replace_all(text, "") {
+            made.extend(self.made_of_plain(&text));
+        }
+        made
+    }
+
+    /// Return the anchors the renderers make of a heading of text `text`, its short names kept.
+    fn made_of_plain(&mut self, text: &str) -> Vec<String> {
+        let github = on_github(text);
+        let gitlab = joined(&github);
+        let digits = gitlab.chars().all(|character| character.is_ascii_digit());
+        let numbered = digits.then(|| format!("anchor-{gitlab}"));
+        let mut made = vec![github, gitlab, self.on_mkdocs(text)];
+        made.extend(numbered);
+        made
+    }
+
+    /// Return the anchor Python-Markdown makes of a heading of text `text`, its accents taken off.
+    fn on_mkdocs(&mut self, text: &str) -> String {
+        let plain: String = text
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter_map(|character| {
+                let known = plain(character);
+                self.unsure |= known.is_none();
+                known.filter(|&plain| {
+                    plain.is_ascii_alphanumeric()
+                        || plain.is_ascii_whitespace()
+                        || matches!(plain, '_' | '-')
+                })
+            })
+            .collect();
+        joined(&plain.replace(|character: char| character.is_whitespace(), "-"))
+    }
+
+    /// Return whether one renderer at least gives the page the anchor `anchor`, as a link writes
+    /// it, or whether this cannot be told.
+    pub(super) fn holds(&self, anchor: &str) -> bool {
+        let decoded = decoded(anchor);
+        let written = decoded.strip_prefix("user-content-").unwrap_or(&decoded);
+        // The top of the page, the README and the lines of code of GitHub, a tab or an annotation
+        // MkDocs numbers, a route of an application, an option Material for MkDocs documents.
+        if self.unsure
+            || matches!(written, "" | "top" | "toc" | "readme")
+            || CODE_LINES.is_match(written)
+            || written.starts_with(['_', '/', '!', ':', '+', HIDDEN.into()])
+            || FOOTNOTES.iter().any(|prefix| written.starts_with(prefix))
+        {
+            return true;
+        }
+        // GitHub adds this prefix to an anchor the page sets, and a link goes without it.
+        if self
+            .known
+            .contains(&settled(&format!("user-content-{written}")))
+        {
+            return true;
+        }
+        let mut anchor = settled(written);
+        if !self.case {
+            anchor = anchor.to_lowercase();
+        }
+        if self.known.contains(&anchor)
+            || self.counts.contains_key(&anchor)
+            || (!self.case && self.lowered.contains(&anchor))
+        {
+            return true;
+        }
+        let spelled = letters(&anchor);
+        if self.tabs.contains(&spelled) || (self.own && self.letters.contains_key(&spelled)) {
+            return true;
+        }
+        NUMBERED.captures(&anchor).is_some_and(|captures| {
+            let number: usize = captures[2].parse().expect("the pattern takes six digits");
+            let count = if self.own {
+                self.letter_counts.get(&letters(&captures[1]))
+            } else {
+                self.counts.get(&settled(&captures[1]))
+            };
+            count.is_some_and(|&count| number > 0 && number < count)
+        })
+    }
+
+    /// Return the anchor of a heading whose letters are those of `anchor`.
+    pub(super) fn closest(&self, anchor: &str) -> Option<&str> {
+        let closest = self.letters.get(&letters(&decoded(anchor)))?;
+        (!closest.is_empty()).then_some(closest.as_str())
+    }
+}
+
+/// Return the anchor GitHub makes of a heading of text `text`.
+fn on_github(text: &str) -> String {
+    settled(&Anchorizer::new().anchorize(text.trim()))
+}
+
+/// Return the letters and the digits of `anchor`, in lower case.
+fn letters(anchor: &str) -> String {
+    let kept = anchor
+        .chars()
+        .filter(|character| character.is_alphanumeric());
+    kept.flat_map(char::to_lowercase).collect()
+}
+
+/// Return `anchor` without what an emoji leaves of it: the marks that choose its look, and the `-`
+/// at its ends.
+fn settled(anchor: &str) -> String {
+    let anchor = anchor.replace(['\u{fe0e}', '\u{fe0f}', '\u{200d}'], "");
+    anchor.trim_matches('-').to_owned()
+}
+
+/// Return `anchor` with one `-` for several in a row, and none at its ends.
+fn joined(anchor: &str) -> String {
+    let parts: Vec<&str> = anchor.split('-').filter(|part| !part.is_empty()).collect();
+    parts.join("-")
+}
+
+/// Return the ASCII character Python-Markdown makes of `character`, in lower case, `\0` when it
+/// leaves it out; `None` when that is not known.
+fn plain(character: char) -> Option<char> {
+    if character.is_ascii() {
+        return Some(character);
+    }
+    let accented = ACCENTS
+        .iter()
+        .find(|(_, accented)| accented.contains(character));
+    match accented {
+        Some((plain, _)) => Some(*plain),
+        // A Latin letter of another table, or one of another width or shape.
+        None if matches!(character, '\u{180}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}'
+            | '\u{2070}'..='\u{209f}' | '\u{2100}'..='\u{218b}' | '\u{fb00}'..='\u{fb06}'
+            | '\u{ff01}'..='\u{ff5e}') =>
+        {
+            None
+        }
+        None => Some('\0'),
+    }
+}
+
+/// Return `anchor` with each `%C3%A9` read as the character it stands for, as written when it
+/// stands for none.
+fn decoded(anchor: &str) -> String {
+    let bytes = anchor.as_bytes();
+    let mut read = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let code = (bytes[index] == b'%')
+            .then(|| anchor.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        read.push(code.unwrap_or(bytes[index]));
+        index += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(read).unwrap_or_else(|_| anchor.to_owned())
+}

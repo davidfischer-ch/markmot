@@ -1,0 +1,2 @@
+input.md:3:1: table-cells: the row has 2 cells and the header has 1; fix: keep only 1 cell, or add a column to the header and to the line under it; write \| for a | that is text
+input.md:6:1: table-cells: this line has 1 cell and the header above it has 2: the table is shown as text; fix: write 2 cells of dashes: |---|---|
