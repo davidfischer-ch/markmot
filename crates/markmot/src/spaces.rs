@@ -3,12 +3,14 @@
 
 use crate::wrap::{Backticks, math_end, tag_length};
 
-/// The elements whose spaces a browser keeps, or whose text a line break changes.
-const SPACED: [&str; 4] = ["pre", "script", "style", "textarea"];
-/// The elements whose content is text, which only their end tag closes.
-const TEXT_ONLY: [&str; 3] = ["script", "style", "textarea"];
-/// The element of code, whose lines are never broken, beside the `SPACED` ones.
-const CODE: &str = "code";
+/// The elements whose lines are never broken: that of code first, then the `SPACED` ones, whose
+/// spaces a browser keeps or whose text a line break changes.
+const HOLDING: [&str; 5] = ["code", "pre", "script", "style", "textarea"];
+/// The index in `HOLDING` of the first of the `SPACED` elements.
+const SPACED: usize = 1;
+/// The index in `HOLDING` of the first of the elements whose content is text, which only their end
+/// tag closes.
+const TEXT_ONLY: usize = 2;
 
 /// A tag read up to a point before its `>`.
 #[derive(Clone, Debug)]
@@ -28,8 +30,10 @@ pub(crate) struct Place {
     comment: bool,
     /// The tag that is.
     tag: Option<Tag>,
-    /// The `SPACED` and `CODE` elements that are, the innermost last.
-    elements: Vec<String>,
+    /// The `HOLDING` elements that are, each by its index there, the innermost last.
+    elements: Vec<usize>,
+    /// The count of each `HOLDING` element among `elements`.
+    counts: [usize; HOLDING.len()],
 }
 
 impl Place {
@@ -49,9 +53,10 @@ impl Place {
         }
     }
 
-    /// Return whether the text read next is in a `SPACED` element.
+    /// Return whether the text read next is in a `SPACED` element, at one cost however many are
+    /// open.
     pub(crate) fn keeps_spaces(&self) -> bool {
-        self.elements.iter().any(|name| name != CODE)
+        self.counts[SPACED..].iter().any(|&count| count > 0)
     }
 
     /// Return whether a line break written here would enter a comment, a tag, or an element whose
@@ -67,7 +72,9 @@ impl Place {
 
     /// Close the elements opened since the count of them was `depth`: the block holding them ends.
     pub(crate) fn leave(&mut self, depth: usize) {
-        self.elements.truncate(depth);
+        while self.elements.len() > depth {
+            self.close_last();
+        }
     }
 
     /// Close the tag or the comment the end of a piece of raw HTML cuts.
@@ -131,8 +138,8 @@ impl Place {
         let ending = self
             .elements
             .last()
-            .filter(|name| TEXT_ONLY.contains(&name.as_str()))
-            .map(|name| format!("</{name}"));
+            .filter(|&&element| element >= TEXT_ONLY)
+            .map(|&element| format!("</{}", HOLDING[element]));
         html.match_indices('<')
             .map(|(offset, _)| offset)
             .find(|&offset| {
@@ -154,14 +161,22 @@ impl Place {
         let Some(tag) = self.tag.take() else {
             return;
         };
-        if tag.name != CODE && !SPACED.contains(&tag.name.as_str()) {
+        let Some(element) = HOLDING.iter().position(|name| *name == tag.name) else {
             return;
-        }
+        };
         if !tag.closing {
-            self.elements.push(tag.name);
-        } else if let Some(start) = self.elements.iter().rposition(|open| *open == tag.name) {
-            self.elements.truncate(start);
+            self.elements.push(element);
+            self.counts[element] += 1;
+        } else if self.counts[element] > 0 {
+            while self.close_last() != Some(element) {}
         }
+    }
+
+    /// Close the innermost element, and return its index in `HOLDING`, `None` when none is open.
+    fn close_last(&mut self) -> Option<usize> {
+        let element = self.elements.pop()?;
+        self.counts[element] -= 1;
+        Some(element)
     }
 }
 

@@ -1,23 +1,23 @@
 //! The settings and the flavor of a page, from the files above it.
 //!
 //! Each file is searched from the page's folder up, the root of the repository (the folder holding
-//! `.git`) the last one read; outside a repository, the current folder when it holds the page, else
-//! the folder named on the command line. A file is read once, and only when it is a regular file
-//! under that last folder. No error quotes a line of one.
+//! `.git`) the last one read. Outside a repository, the settings are searched up to the current
+//! folder when it holds the page, else up to the folder named on the command line, and `mkdocs.yml`
+//! in every folder above the page: it sets how the page is read. A file is read once, and only when
+//! it is a regular file, under the last folder of its search when there is one. No error quotes a
+//! line of one.
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::{env, fmt, fs};
 
 use clap::Args;
-use markmot::{
-    Bullet, Flavor, HeadingGap, LineWidth, SettingError, Settings, SiteConfig, SiteError,
-};
 use serde::Deserialize;
 use toml::{Spanned, Value};
 
 use super::pages;
+use crate::{Bullet, Flavor, HeadingGap, LineWidth, SettingError, Settings, SiteConfig, SiteError};
 
 /// The file holding settings alone.
 const OWN_FILE: &str = "markmot.toml";
@@ -146,8 +146,8 @@ pub(crate) struct Layouts {
 }
 
 /// What a file gives, `None` where there is none, by the folder it is in and the last folder the
-/// search that read it goes up to.
-type Read<T> = HashMap<(PathBuf, PathBuf), Result<Option<T>, Broken>>;
+/// search that read it goes up to, `None` for a search through every folder above.
+type Read<T> = HashMap<(PathBuf, Option<PathBuf>), Result<Option<T>, Broken>>;
 
 impl Layouts {
     /// Return the layouts of a run, `choices` taking precedence over any file.
@@ -165,51 +165,45 @@ impl Layouts {
     /// `[tool.markmot]` table, the first one read before the second in one folder, and the flavor
     /// the nearest `mkdocs.yml` sets; the defaults without them.
     pub(crate) fn of(&mut self, folder: &Path, named: &Path) -> Result<(Settings, Flavor), Broken> {
-        let top = &self.top(folder, named).to_path_buf();
-        let settings = nearest(&mut self.settings, folder, top, choices_in)?;
-        let flavor = nearest(&mut self.flavors, folder, top, flavor_in)?;
+        let repository = folder
+            .ancestors()
+            .find(|folder| folder.join(".git").exists());
+        let current = self
+            .current
+            .as_deref()
+            .filter(|current| folder.starts_with(current));
+        let top = repository.or(current).unwrap_or(named);
+        let settings = nearest(&mut self.settings, folder, Some(top), choices_in)?;
+        let flavor = nearest(&mut self.flavors, folder, repository, flavor_in)?;
         let settings = settings.unwrap_or_default().over(Settings::default());
         Ok((self.choices.over(settings), flavor.unwrap_or_default()))
     }
-
-    /// Return the last folder searched for the pages of `folder`, found under `named`.
-    fn top<'a>(&'a self, folder: &'a Path, named: &'a Path) -> &'a Path {
-        folder
-            .ancestors()
-            .find(|folder| folder.join(".git").exists())
-            .or(self
-                .current
-                .as_deref()
-                .filter(|current| folder.starts_with(current)))
-            .unwrap_or(named)
-    }
 }
 
-/// Return what `read` gives in the nearest folder from `folder` up to `top`, taken from `found`, or
-/// added to it.
+/// Return what `read` gives in the nearest folder from `folder` up to `top`, or up to the root of
+/// the file system without one, taken from `found`, or added to it.
 fn nearest<T: Clone>(
     found: &mut Read<T>,
     folder: &Path,
-    top: &Path,
-    read: impl Fn(&Path, &Path) -> Result<Option<T>, Broken>,
+    top: Option<&Path>,
+    read: impl Fn(&Path, Option<&Path>) -> Result<Option<T>, Broken>,
 ) -> Result<Option<T>, Broken> {
     for folder in folder.ancestors() {
         let own = found
-            .entry((folder.to_path_buf(), top.to_path_buf()))
+            .entry((folder.to_path_buf(), top.map(Path::to_path_buf)))
             .or_insert_with(|| read(folder, top));
         if !matches!(own, Ok(None)) {
             return own.clone();
         }
-        if folder == top {
+        if top == Some(folder) {
             break;
         }
     }
     Ok(None)
 }
 
-/// Return the settings a file of `folder` gives, a repository's or a run's whose last folder is
-/// `top`.
-fn choices_in(folder: &Path, top: &Path) -> Result<Option<Choices>, Broken> {
+/// Return the settings a file of `folder` gives, searched up to `top`.
+fn choices_in(folder: &Path, top: Option<&Path>) -> Result<Option<Choices>, Broken> {
     let path = folder.join(OWN_FILE);
     if let Some((_, text)) = read_if_any(&path, top)? {
         let table = toml::from_str(&text).map_err(|error| wrong_toml(&path, &text, &error))?;
@@ -267,8 +261,9 @@ fn setting<T: std::str::FromStr<Err = SettingError>>(
         .transpose()
 }
 
-/// Return the flavor the site file of `folder` sets, what it inherits read under `top`.
-fn flavor_in(folder: &Path, top: &Path) -> Result<Option<Flavor>, Broken> {
+/// Return the flavor the site file of `folder` sets, what it inherits read under `top`, or anywhere
+/// without one.
+fn flavor_in(folder: &Path, top: Option<&Path>) -> Result<Option<Flavor>, Broken> {
     for name in SITE_FILES {
         let path = folder.join(name);
         let Some((resolved, text)) = read_if_any(&path, top)? else {
@@ -284,25 +279,28 @@ fn flavor_in(folder: &Path, top: &Path) -> Result<Option<Flavor>, Broken> {
 }
 
 /// Return `config`, of the file at `path` that is the one at `resolved`, over the files it inherits
-/// from, one through the other, all under `top`.
+/// from, one through the other, all under `top` when there is one.
 fn inherited(
     config: SiteConfig,
     path: &Path,
     resolved: PathBuf,
-    top: &Path,
+    top: Option<&Path>,
 ) -> Result<SiteConfig, Broken> {
     let mut configs = vec![config];
+    // The path of the last file as it was opened, and the ones the files read are at, links
+    // followed.
+    let mut opened = path.to_path_buf();
     let mut read = vec![resolved];
     while let Some(parent) = configs[configs.len() - 1]
         .parent()
         .map_err(|error| Broken::site(path, &error))?
     {
-        let named = read[read.len() - 1].with_file_name(parent);
+        opened = beside(&opened, parent);
         if read.len() > MAX_INHERITED {
             let reason = format!("INHERIT over {MAX_INHERITED} levels");
             return Err(Broken::whole(path, reason));
         }
-        let found = read_if_any(&named, top)
+        let found = read_if_any(&opened, top)
             .map_err(|broken| Broken::whole(path, format!("INHERIT: {}", broken.reason)))?;
         let Some((resolved, text)) = found else {
             return Err(Broken::whole(path, "INHERIT names no file"));
@@ -318,9 +316,28 @@ fn inherited(
     Ok(configs.fold(root, |parent, child| child.over(parent)))
 }
 
+/// Return the path `relative` gives from the folder of the file at `path`, as MkDocs joins the two:
+/// a `..` leaves the folder named before it, a link included, wherever that link leads.
+fn beside(path: &Path, relative: &str) -> PathBuf {
+    let mut joined = PathBuf::new();
+    for component in path.with_file_name(relative).components() {
+        match component {
+            Component::ParentDir => {
+                joined.pop();
+            }
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                joined.push(component);
+            }
+        }
+    }
+    joined
+}
+
 /// Return the text of the settings file at `path` and the path its links lead to, `None` when there
-/// is none. One that leads out of `top`, to nothing, or to no regular file is an error.
-fn read_if_any(path: &Path, top: &Path) -> Result<Option<(PathBuf, String)>, Broken> {
+/// is none. One that leads out of `top`, when there is one, to nothing, or to no regular file is an
+/// error.
+fn read_if_any(path: &Path, top: Option<&Path>) -> Result<Option<(PathBuf, String)>, Broken> {
     let resolved = match fs::canonicalize(path) {
         Ok(resolved) => resolved,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -332,7 +349,7 @@ fn read_if_any(path: &Path, top: &Path) -> Result<Option<(PathBuf, String)>, Bro
         }
         Err(error) => return Err(Broken::whole(path, error)),
     };
-    if !resolved.starts_with(top) {
+    if top.is_some_and(|top| !resolved.starts_with(top)) {
         return Err(Broken::whole(
             path,
             "a link to a file outside the repository",

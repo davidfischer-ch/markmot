@@ -2,11 +2,11 @@
 
 use std::error::Error;
 use std::fmt;
+use std::panic::{self, AssertUnwindSafe};
 
-use yaml_rust2::Yaml;
-
-use crate::jinja::{Dialect, UnreadJinja};
-use crate::yaml;
+use crate::jinja::{Delimiters, Dialect, UnreadJinja};
+use crate::refusal::panic_message;
+use crate::yaml::{self, Node};
 
 /// The key of a `mkdocs.yml` naming the file it inherits from.
 const INHERIT: &str = "INHERIT";
@@ -31,8 +31,7 @@ impl Containers {
         tabbed: true,
     };
     /// No container read.
-    #[cfg(test)]
-    const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         admonition: false,
         details: false,
         tabbed: false,
@@ -53,8 +52,34 @@ impl Default for Containers {
     }
 }
 
+/// An extension of Python-Markdown that changes how a page is laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Extension {
+    /// `admonition`: the containers opening on `!!!`.
+    Admonition,
+    /// `pymdownx.details`: the containers opening on `???`.
+    Details,
+    /// `md_in_html`: the Markdown of an element carrying `markdown`.
+    MdInHtml,
+    /// `pymdownx.tabbed`: the content tabs opening on `===`.
+    Tabbed,
+}
+
 /// How a project's site reads its pages: the Jinja of mkdocs-macros, `md_in_html` and the
 /// containers its `mkdocs.yml` enables.
+///
+/// ```
+/// use markmot::{Delimiters, Extension, Flavor};
+///
+/// let mut delimiters = Delimiters::default();
+/// delimiters.variable = ["[[", "]]"];
+/// let flavor = Flavor::plain()
+///     .with(Extension::Admonition)
+///     .with_jinja(delimiters)?;
+/// # let _ = flavor;
+/// # Ok::<(), markmot::SiteError>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct Flavor {
     /// The Jinja of mkdocs-macros, `None` without that plugin.
@@ -79,6 +104,40 @@ impl Default for Flavor {
 }
 
 impl Flavor {
+    /// Return the flavor of plain Markdown: no Jinja and no [`Extension`].
+    #[must_use]
+    pub fn plain() -> Self {
+        Self {
+            jinja: None,
+            md_in_html: false,
+            containers: Containers::NONE,
+        }
+    }
+
+    /// Return the flavor with `extension` read too.
+    #[must_use]
+    pub fn with(mut self, extension: Extension) -> Self {
+        let read = match extension {
+            Extension::Admonition => &mut self.containers.admonition,
+            Extension::Details => &mut self.containers.details,
+            Extension::MdInHtml => &mut self.md_in_html,
+            Extension::Tabbed => &mut self.containers.tabbed,
+        };
+        *read = true;
+        self
+    }
+
+    /// Return the flavor with the Jinja between `delimiters` read, in place of any it had: a page
+    /// whose Jinja the lexer rejects is refused, unless [`Flavor::unread_jinja`] sets otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Delimiters no lexer can distinguish, an empty one among them.
+    pub fn with_jinja(mut self, delimiters: Delimiters) -> Result<Self, SiteError> {
+        self.jinja = Some(Dialect::new(delimiters)?);
+        Ok(self)
+    }
+
     /// Return the flavor with `unread` made of a page whose Jinja the lexer rejects. A flavor
     /// without Jinja stays as it is.
     #[must_use]
@@ -103,7 +162,7 @@ impl Flavor {
 #[derive(Clone, Debug)]
 pub struct SiteConfig {
     /// Its document, a mapping or null.
-    document: Yaml,
+    document: Node,
 }
 
 impl SiteConfig {
@@ -111,14 +170,16 @@ impl SiteConfig {
     ///
     /// # Errors
     ///
-    /// A text that is no YAML, one whose aliases or nesting pass a bound, and one that holds no
-    /// mapping.
+    /// A text that is no YAML, one whose aliases or nesting pass a bound, one that holds no
+    /// mapping, and one a panic stops the parser on.
     pub fn parse(text: &str) -> Result<Self, SiteError> {
-        let document = yaml::load(text).map_err(|error| SiteError::Yaml {
-            line: error.line,
-            message: error.message,
+        let document = caught(|| {
+            yaml::load(text).map_err(|error| SiteError::Yaml {
+                line: error.line,
+                message: error.message,
+            })
         })?;
-        if !matches!(document, Yaml::Hash(_) | Yaml::Null) {
+        if !matches!(document, Node::Mapping(_) | Node::Null) {
             return Err(SiteError::Shape {
                 key: "the file",
                 takes: "keys and their values",
@@ -132,16 +193,18 @@ impl SiteConfig {
     ///
     /// # Errors
     ///
-    /// An `INHERIT` that is no string.
+    /// An `INHERIT` that is no text, or an environment variable without a default.
     pub fn parent(&self) -> Result<Option<&str>, SiteError> {
-        let path = &self.document[INHERIT];
-        if path.is_badvalue() {
+        let Some(path) = self.document.get(INHERIT) else {
             return Ok(None);
-        }
-        path.as_str().map(Some).ok_or(SiteError::Shape {
-            key: INHERIT,
-            takes: "the path of a file",
-        })
+        };
+        value(path, INHERIT)?
+            .as_text()
+            .map(Some)
+            .ok_or(SiteError::Shape {
+                key: INHERIT,
+                takes: "the path of a file",
+            })
     }
 
     /// Return the configuration over `parent`, the one it inherits from, as MkDocs merges the two:
@@ -149,8 +212,8 @@ impl SiteConfig {
     #[must_use]
     pub fn over(self, parent: Self) -> Self {
         let mut document = self.document;
-        if let Yaml::Hash(entries) = &mut document {
-            entries.remove(&Yaml::String(INHERIT.to_owned()));
+        if let Node::Mapping(entries) = &mut document {
+            entries.remove(&Node::Text(INHERIT.to_owned()));
         }
         Self {
             document: merged(parent.document, document),
@@ -161,17 +224,26 @@ impl SiteConfig {
     /// rejects being refused, and the extensions `markdown_extensions` holds. The aggregate
     /// extensions (`extra`, `pymdownx.extra`) hold `md_in_html` and no container.
     ///
+    /// No environment variable is read: an `!ENV` stands for its default. The Jinja is read where
+    /// the environment alone sets whether a page is rendered.
+    ///
     /// # Errors
     ///
-    /// A key whose value is not of the shape MkDocs takes, Jinja delimiters no lexer can tell
-    /// apart, and an `INHERIT` left: what the file inherits is not known.
+    /// A key whose value is not of the shape MkDocs takes, a name or a delimiter that is an
+    /// environment variable without a default, Jinja delimiters no lexer can distinguish, and an
+    /// `INHERIT` left: what the file inherits is not known.
     pub fn flavor(&self) -> Result<Flavor, SiteError> {
+        caught(|| self.read_flavor())
+    }
+
+    /// Return the flavor as `flavor` does, a panic let through.
+    fn read_flavor(&self) -> Result<Flavor, SiteError> {
         if self.parent()?.is_some() {
             return Err(SiteError::Inherits);
         }
-        let plugins = entries(&self.document["plugins"], "plugins")?;
+        let plugins = entries(&self.document, "plugins")?;
         let macros = plugins.iter().find(|(name, _)| *name == "macros");
-        let extensions = entries(&self.document["markdown_extensions"], "markdown_extensions")?;
+        let extensions = entries(&self.document, "markdown_extensions")?;
         let listed = |wanted: &[&str]| extensions.iter().any(|(name, _)| wanted.contains(name));
         Ok(Flavor {
             jinja: macros
@@ -195,57 +267,92 @@ impl SiteConfig {
 
 /// Return `child` over `parent`: two mappings merged key by key, any other pair as `child`; a child
 /// that is empty leaves `parent` as it is.
-fn merged(parent: Yaml, child: Yaml) -> Yaml {
+fn merged(parent: Node, child: Node) -> Node {
     match (parent, child) {
-        (Yaml::Hash(mut under), Yaml::Hash(over)) => {
+        (Node::Mapping(mut under), Node::Mapping(over)) => {
             for (key, value) in over {
                 let value = match under.remove(&key) {
-                    Some(inherited @ Yaml::Hash(_)) if matches!(value, Yaml::Hash(_)) => {
+                    Some(inherited @ Node::Mapping(_)) if matches!(value, Node::Mapping(_)) => {
                         merged(inherited, value)
                     }
                     _ => value,
                 };
                 under.insert(key, value);
             }
-            Yaml::Hash(under)
+            Node::Mapping(under)
         }
-        (parent, Yaml::Null) => parent,
+        (parent, Node::Null) => parent,
         (_, child) => child,
     }
 }
 
-/// Return the names `value`, held by `key`, lists with their settings: a sequence of names and of
-/// mappings from a name, or one mapping; none for an empty one.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "yaml-rust2's `Yaml`, read for the shapes MkDocs takes"
-)]
-fn entries<'a>(value: &'a Yaml, key: &'static str) -> Result<Vec<(&'a str, &'a Yaml)>, SiteError> {
-    let wrong = SiteError::Shape {
+/// Return `node`, the value of `key` or an entry of it, or its default when it is an environment
+/// variable.
+pub(crate) fn value<'a>(node: &'a Node, key: &'static str) -> Result<&'a Node, SiteError> {
+    node.value().map_err(|name| SiteError::Variable {
+        key,
+        name: name.to_owned(),
+    })
+}
+
+/// Return the value `mapping` gives `key`, null when it leaves it out.
+pub(crate) fn value_of<'a>(mapping: &'a Node, key: &'static str) -> Result<&'a Node, SiteError> {
+    /// The value of a key left out.
+    static NULL: Node = Node::Null;
+    value(mapping.get(key).unwrap_or(&NULL), key)
+}
+
+/// Return the names the value `document` gives `key` lists, with their settings: a sequence of
+/// names and of mappings from a name, or one mapping; none for an empty one.
+fn entries<'a>(
+    document: &'a Node,
+    key: &'static str,
+) -> Result<Vec<(&'a str, &'a Node)>, SiteError> {
+    let wrong = || SiteError::Shape {
         key,
         takes: "a list of names, each alone or with its settings",
     };
-    let named = |(name, settings): (&'a Yaml, &'a Yaml)| Some((name.as_str()?, settings));
-    let found: Option<Vec<_>> = match value {
-        Yaml::Null | Yaml::BadValue => Some(Vec::new()),
-        Yaml::Hash(entries) => entries.iter().map(named).collect(),
-        Yaml::Array(entries) => {
-            let mut found = Vec::new();
+    let named = |(name, settings): (&'a Node, &'a Node)| {
+        let name = value(name, key)?.as_text().ok_or_else(wrong)?;
+        Ok((name, settings))
+    };
+    let mut found = Vec::new();
+    match value_of(document, key)? {
+        Node::Null => {}
+        Node::Mapping(entries) => {
+            found = entries
+                .iter()
+                .map(named)
+                .collect::<Result<_, SiteError>>()?;
+        }
+        Node::Sequence(entries) => {
             for entry in entries {
-                match entry {
-                    Yaml::String(name) => found.push((name.as_str(), &Yaml::Null)),
-                    Yaml::Hash(entries) => match entries.iter().map(named).collect() {
-                        Some(named) => found.extend::<Vec<_>>(named),
-                        None => return Err(wrong),
-                    },
-                    _ => return Err(wrong),
+                match value(entry, key)? {
+                    Node::Text(name) => found.push((name.as_str(), &Node::Null)),
+                    Node::Mapping(entries) => {
+                        for entry in entries {
+                            found.push(named(entry)?);
+                        }
+                    }
+                    Node::Null
+                    | Node::Boolean(_)
+                    | Node::Number(_)
+                    | Node::Sequence(_)
+                    | Node::Variable { .. } => return Err(wrong()),
                 }
             }
-            Some(found)
         }
-        _ => None,
-    };
-    found.ok_or(wrong)
+        Node::Boolean(_) | Node::Number(_) | Node::Text(_) | Node::Variable { .. } => {
+            return Err(wrong());
+        }
+    }
+    Ok(found)
+}
+
+/// Return what `read` returns, a panic of it an error.
+fn caught<T>(read: impl FnOnce() -> Result<T, SiteError>) -> Result<T, SiteError> {
+    panic::catch_unwind(AssertUnwindSafe(read))
+        .unwrap_or_else(|payload| Err(SiteError::Panic(panic_message(payload.as_ref()))))
 }
 
 /// Why a `mkdocs.yml` cannot be used. No message quotes a line of it.
@@ -266,10 +373,19 @@ pub enum SiteError {
         /// What it takes.
         takes: &'static str,
     },
-    /// The delimiters set for mkdocs-macros cannot be told apart.
+    /// A value the flavor depends on is an environment variable without a default.
+    Variable {
+        /// The key.
+        key: &'static str,
+        /// The name of the variable.
+        name: String,
+    },
+    /// The delimiters set for mkdocs-macros cannot be distinguished.
     Delimiters,
     /// It inherits from a file [`SiteConfig::over`] was not given.
     Inherits,
+    /// A panic stopped its reading, with this message.
+    Panic(String),
 }
 
 impl SiteError {
@@ -278,7 +394,11 @@ impl SiteError {
     pub fn line(&self) -> Option<usize> {
         match self {
             Self::Yaml { line, .. } => Some(*line),
-            Self::Shape { .. } | Self::Delimiters | Self::Inherits => None,
+            Self::Shape { .. }
+            | Self::Variable { .. }
+            | Self::Delimiters
+            | Self::Inherits
+            | Self::Panic(_) => None,
         }
     }
 }
@@ -289,10 +409,15 @@ impl fmt::Display for SiteError {
         match self {
             Self::Yaml { message, .. } => formatter.write_str(message),
             Self::Shape { key, takes } => write!(formatter, "{key} takes {takes}"),
+            Self::Variable { key, name } => write!(
+                formatter,
+                "{key}: the environment variable {name} has no default"
+            ),
             Self::Delimiters => {
-                formatter.write_str("the delimiters of mkdocs-macros cannot be told apart")
+                formatter.write_str("the delimiters of mkdocs-macros cannot be distinguished")
             }
             Self::Inherits => write!(formatter, "{INHERIT} names another file, which is not read"),
+            Self::Panic(message) => write!(formatter, "its reading stopped on a panic: {message}"),
         }
     }
 }
@@ -396,6 +521,93 @@ mod tests {
             Flavor::from_mkdocs(same).unwrap_err(),
             SiteError::Delimiters
         );
+    }
+
+    #[test]
+    fn the_default_of_an_environment_variable_counts() {
+        let config = "plugins: [!ENV [NAME, macros]]\nmarkdown_extensions: !ENV [LIST, [extra]]\n";
+        let flavor = Flavor::from_mkdocs(config).unwrap();
+        assert!(flavor.md_in_html && flavor.jinja.is_some());
+        let config = "plugins: [{macros: {j2_variable_start_string: !ENV [OPEN, '[[']}}]\n";
+        let flavor = Flavor::from_mkdocs(config).unwrap();
+        assert_eq!(
+            jinja::tags("a [[ b }}\n", flavor.jinja.as_ref()).unwrap(),
+            ["[[ b }}"]
+        );
+    }
+
+    /// The pages rendered depend on the environment of the build: none is formatted as if its
+    /// Jinja were text.
+    #[test]
+    fn the_jinja_is_read_where_the_environment_sets_the_rendering() {
+        for settings in [
+            "render_by_default: !ENV RENDER",
+            "render_by_default: !ENV [RENDER, false]",
+            "{render_by_default: false, force_render_paths: !ENV PATHS}",
+        ] {
+            let config = format!("plugins:\n  - macros:\n      {settings}\n");
+            let flavor = Flavor::from_mkdocs(&config).unwrap();
+            assert_eq!(
+                jinja::tags("a {{ b }}\n", flavor.jinja.as_ref()).unwrap(),
+                ["{{ b }}"],
+                "{settings}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_environment_variable_without_a_default_is_an_error_naming_it() {
+        for (config, key) in [
+            ("plugins: [!ENV ONE]\n", "plugins"),
+            ("plugins: !ENV ONE\n", "plugins"),
+            ("plugins: [{macros: !ENV ONE}]\n", "macros"),
+            (
+                "plugins: [{macros: {j2_block_start_string: !ENV [ONE]}}]\n",
+                "j2_block_start_string",
+            ),
+            ("markdown_extensions: [!ENV ONE]\n", "markdown_extensions"),
+            ("INHERIT: !ENV ONE\n", "INHERIT"),
+        ] {
+            assert_eq!(
+                Flavor::from_mkdocs(config).unwrap_err().to_string(),
+                format!("{key}: the environment variable ONE has no default"),
+                "{config}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_flavor_is_built_without_a_mkdocs_yml() {
+        let flavor = Flavor::plain();
+        assert!(flavor.jinja.is_none() && !flavor.md_in_html);
+        assert_eq!(flavor.containers, Containers::NONE);
+        let with = |variable| Delimiters {
+            variable,
+            ..Delimiters::default()
+        };
+        let flavor = flavor
+            .with(Extension::Admonition)
+            .with(Extension::Details)
+            .with(Extension::Tabbed)
+            .with(Extension::MdInHtml)
+            .with_jinja(with(["[[", "]]"]))
+            .unwrap();
+        assert!(flavor.md_in_html && flavor.containers == Containers::ALL);
+        assert_eq!(
+            jinja::tags("a [[ b ]] {{ c }}\n", flavor.jinja.as_ref()).unwrap(),
+            ["[[ b ]]"]
+        );
+        for wrong in [["{%", "%}"], ["", "]]"], ["[[", ""]] {
+            let error = Flavor::plain().with_jinja(with(wrong)).unwrap_err();
+            assert_eq!(error, SiteError::Delimiters, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_panic_is_an_error() {
+        let error = caught::<()>(|| panic!("a promise broke")).unwrap_err();
+        assert!(error.to_string().ends_with("a promise broke"), "{error}");
+        assert_eq!(error.line(), None);
     }
 
     #[test]

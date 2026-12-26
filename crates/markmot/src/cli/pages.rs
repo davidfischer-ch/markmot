@@ -116,7 +116,10 @@ fn open(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+
+        use rustix::fs::OFlags;
+
+        options.custom_flags(OFlags::NONBLOCK.bits().cast_signed());
     }
     options.open(path)
 }

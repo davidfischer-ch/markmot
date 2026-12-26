@@ -5,7 +5,18 @@ use std::fmt;
 use std::str::FromStr;
 
 /// The layout a page is written in.
+///
+/// ```
+/// use markmot::{Bullet, LineWidth, Settings};
+///
+/// let settings = Settings::default()
+///     .with_line_width(LineWidth::new(80)?)
+///     .with_bullet(Bullet::Dash);
+/// assert_eq!(settings.line_width.columns(), Some(80));
+/// # Ok::<(), markmot::SettingError>(())
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Settings {
     /// The width prose is filled to, and the one an aligned table fits in.
     pub line_width: LineWidth,
@@ -13,6 +24,29 @@ pub struct Settings {
     pub bullet: Bullet,
     /// The blank lines above a heading of level 1 or 2; a deeper one takes one.
     pub blank_lines_before_heading: HeadingGap,
+}
+
+impl Settings {
+    /// Return the settings with `line_width` in place of theirs.
+    #[must_use]
+    pub fn with_line_width(self, line_width: LineWidth) -> Self {
+        Self { line_width, ..self }
+    }
+
+    /// Return the settings with `bullet` in place of theirs.
+    #[must_use]
+    pub fn with_bullet(self, bullet: Bullet) -> Self {
+        Self { bullet, ..self }
+    }
+
+    /// Return the settings with `blank_lines_before_heading` in place of theirs.
+    #[must_use]
+    pub fn with_blank_lines_before_heading(self, blank_lines_before_heading: HeadingGap) -> Self {
+        Self {
+            blank_lines_before_heading,
+            ..self
+        }
+    }
 }
 
 /// The characters a line of prose holds at most, or no limit, each line of a paragraph then staying
@@ -24,8 +58,12 @@ impl LineWidth {
     /// No limit: no line of prose is broken or joined, and every table is aligned.
     pub const OFF: Self = Self(None);
 
-    /// The narrowest width.
+    /// The narrowest width, and the least prose is filled to beside its indentation: with less, its
+    /// lines stay as typed.
     pub const MINIMUM: usize = 20;
+
+    /// The setting's name in a configuration file.
+    const NAME: &str = "line-width";
 
     /// Return the width of `columns` characters.
     ///
@@ -34,7 +72,11 @@ impl LineWidth {
     /// Fewer than [`LineWidth::MINIMUM`].
     pub fn new(columns: usize) -> Result<Self, SettingError> {
         if columns < Self::MINIMUM {
-            return Err(SettingError::new("line-width", &columns.to_string()));
+            return Err(SettingError::new(
+                Self::NAME,
+                Self::takes(),
+                &columns.to_string(),
+            ));
         }
         Ok(Self(Some(columns)))
     }
@@ -45,9 +87,21 @@ impl LineWidth {
         self.0
     }
 
+    /// Return what the setting takes, for the error of a value that is none.
+    fn takes() -> String {
+        format!("a number from {} up, or false", Self::MINIMUM)
+    }
+
     /// Return the width left behind a prefix of `length` characters.
     pub(crate) fn behind(self, length: usize) -> Self {
         Self(self.0.map(|columns| columns.saturating_sub(length)))
+    }
+
+    /// Return the width to fill prose to, its lines indented by `indent` characters, `None` for
+    /// lines to be left as typed: no limit, or under `MINIMUM` characters beside the indentation.
+    pub(crate) fn filled(self, indent: usize) -> Option<usize> {
+        self.0
+            .filter(|columns| columns.saturating_sub(indent) >= Self::MINIMUM)
     }
 }
 
@@ -67,13 +121,14 @@ impl FromStr for LineWidth {
         }
         let columns = text
             .parse()
-            .map_err(|_| SettingError::new("line-width", text))?;
+            .map_err(|_| SettingError::new(Self::NAME, Self::takes(), text))?;
         Self::new(columns)
     }
 }
 
 /// The marker of an unordered list's items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Bullet {
     /// `*`.
     #[default]
@@ -101,12 +156,13 @@ impl FromStr for Bullet {
         [Self::Star, Self::Dash]
             .into_iter()
             .find(|bullet| bullet.as_str() == text)
-            .ok_or_else(|| SettingError::new("bullet", text))
+            .ok_or_else(|| SettingError::new("bullet", "* or -".to_owned(), text))
     }
 }
 
 /// The blank lines above a heading of level 1 or 2.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HeadingGap {
     /// One, as above any other block.
     One,
@@ -134,7 +190,9 @@ impl FromStr for HeadingGap {
         [Self::One, Self::Two]
             .into_iter()
             .find(|gap| gap.lines().to_string() == text)
-            .ok_or_else(|| SettingError::new("blank-lines-before-heading", text))
+            .ok_or_else(|| {
+                SettingError::new("blank-lines-before-heading", "1 or 2".to_owned(), text)
+            })
     }
 }
 
@@ -143,28 +201,48 @@ impl FromStr for HeadingGap {
 pub struct SettingError {
     /// The setting, as a configuration file names it.
     setting: &'static str,
+    /// What the setting takes.
+    takes: String,
     /// The value given.
     value: String,
 }
 
 impl SettingError {
-    /// Return the error of `value` given to `setting`.
-    fn new(setting: &'static str, value: &str) -> Self {
+    /// Return the error of `value` given to `setting`, which `takes` others.
+    fn new(setting: &'static str, takes: String, value: &str) -> Self {
         Self {
             setting,
+            takes,
             value: value.to_owned(),
         }
+    }
+
+    /// Return the name of the setting in a configuration file: `line-width`.
+    #[must_use]
+    pub fn setting(&self) -> &'static str {
+        self.setting
+    }
+
+    /// Return what the setting takes: `* or -`.
+    #[must_use]
+    pub fn takes(&self) -> &str {
+        &self.takes
+    }
+
+    /// Return the value given.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
     }
 }
 
 impl fmt::Display for SettingError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { setting, value } = self;
-        let takes = match *setting {
-            "line-width" => format!("a number from {} up, or false", LineWidth::MINIMUM),
-            "bullet" => "* or -".to_owned(),
-            _ => "1 or 2".to_owned(),
-        };
+        let Self {
+            setting,
+            takes,
+            value,
+        } = self;
         write!(formatter, "{setting} takes {takes}, not {value}")
     }
 }
@@ -191,6 +269,11 @@ mod tests {
         assert_eq!(
             message("0".parse::<HeadingGap>().unwrap_err()),
             "blank-lines-before-heading takes 1 or 2, not 0"
+        );
+        let error = "+".parse::<Bullet>().unwrap_err();
+        assert_eq!(
+            (error.setting(), error.takes(), error.value()),
+            ("bullet", "* or -", "+")
         );
     }
 }

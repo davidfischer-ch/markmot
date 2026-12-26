@@ -37,6 +37,7 @@ static CONTAINER: LazyLock<Regex> =
 
 /// A renderer of Markdown a page may be shown with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Renderer {
     /// CommonMark, no extension.
     CommonMark,
@@ -91,8 +92,9 @@ impl fmt::Display for Renderer {
     }
 }
 
-/// Where two texts first read differently.
+/// Where two texts first read differently. Its message leaves out the line.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Difference {
     /// The renderer, `None` for Jinja or an admonition's title, read alike by every one.
     pub renderer: Option<Renderer>,

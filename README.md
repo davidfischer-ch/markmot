@@ -13,7 +13,13 @@ Two differences are let through:
 
 The promise is about files. GitHub and GitLab show each line break of an issue, a merge request or a
 comment, and prose refilled to another width breaks elsewhere there. The folders `.github` and
-`.gitlab`, which hold their templates, are formatted only when they are named.
+`.gitlab`, which hold their templates, are not entered. One of their pages is formatted when it is
+named itself, which a hook does with each page of a commit: a pre-commit configuration leaves them
+out with
+
+```yaml
+exclude: ^\.(github|gitlab)/
+```
 
 
 ## The page MkDocs breaks
@@ -83,10 +89,10 @@ when one of them is the folder named.
 
 A page is replaced whole, by the rename of a new file:
 
-* the page keeps its owner, its group and its permissions. When the user running the command cannot
-  give the new file that owner or that group, the page is left as it is, an error naming it;
-* a page with several hard links is left as it is, an error naming it: the rename would part them;
-* extended attributes and access control lists are not copied.
+* the page keeps its owner, its group, its permissions and, on Linux and macOS, its extended
+  attributes, Linux's access control lists among them. When the user running the command cannot give
+  the new file one of these, the page is left as it is, an error naming it;
+* a page with several hard links is left as it is, an error naming it: the rename would part them.
 
 
 ## Settings
@@ -108,10 +114,12 @@ the page, else at the folder named. Each setting is an option of the command as 
 
 The delimiters of [mkdocs-macros](https://mkdocs-macros-plugin.readthedocs.io/) and the extensions a
 page may use (`admonition`, `pymdownx.details`, `pymdownx.tabbed`, `md_in_html`) are read from the
-nearest `mkdocs.yml` or `mkdocs.yaml`, and from the files its `INHERIT` names. Without one, a page
-is read with all of them and with Jinja's default delimiters, and a `{{`, `{%` or `{#` that opens no
-Jinja tag is text. Under a `mkdocs.yml` with the macros plugin, a page holding one is left as
-written.
+nearest `mkdocs.yml` or `mkdocs.yaml`, and from the files its `INHERIT` names. Outside a repository,
+every folder above the page is searched for it. No environment variable is read: a value given as
+`!ENV [NAME, default]` is its default, and one without a default is an error when the page depends
+on it. Without a `mkdocs.yml`, a page is read with all of them and with Jinja's default delimiters,
+and a `{{`, `{%` or `{#` that opens no Jinja tag is text. Under a `mkdocs.yml` with the macros
+plugin, a page holding one is left as written.
 
 A file of settings that is wrong is reported once, with the line at fault when it is known.
 The pages it governs are left as written, the others are formatted, and the command exits with 2.
@@ -134,6 +142,18 @@ match format(page, &Settings::default(), &Flavor::default()) {
 ```
 
 It reads no file, and returns a panic as a refusal, unless built with `panic = "abort"`.
+A page that would be over ten times as long once formatted, and 64 kB more, is a refusal as well.
+
+A `Settings` is built from its default and a `Flavor` from the text of a `mkdocs.yml`, or from
+`Flavor::plain()` and the extensions a page may use.
+
+The command is part of the crate, behind the feature `cli`, which is on by default.
+A program that formats text alone leaves it out, with the crates it needs:
+
+```toml
+[dependencies]
+markmot = { version = "0.1.0", default-features = false }
+```
 
 
 ## What it does not do
@@ -144,8 +164,8 @@ It reads no file, and returns a panic as a refusal, unless built with `panic = "
   [comrak](https://crates.io/crates/comrak) reads them. The layout follows Python-Markdown's rules
   for lists, blocks and tables, and no check proves it page by page. `scripts/render_sweep.py`
   compares the HTML Python-Markdown makes of a folder's pages before and after.
-* **Read tabs.** A list or a block of code indented with tabs is not nested again, and often keeps
-  its whole page as written.
+* **Replace tabs.** A list or a block set by a tab is kept as written, tab included, and the rest of
+  its page is formatted.
 * **Format the code of a fence**, front matter, footnotes, definition lists, and the blocks opening
   on `:::` or `///`: they are kept as written.
 * **Offer more settings.** Three are all there is.

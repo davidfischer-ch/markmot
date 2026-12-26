@@ -11,22 +11,37 @@ readme = "../../README.md"
 keywords = ["markdown", "formatter", "commonmark", "mkdocs"]
 categories = ["command-line-utilities", "development-tools", "text-processing"]
 
+[features]
+default = ["cli"]
+# The command and the module `cli`; a program calling the library alone leaves it out.
+cli = ["dep:clap", "dep:rustix", "dep:serde", "dep:similar", "dep:toml"]
+
 [dependencies]
-clap.workspace = true
+clap = { workspace = true, optional = true }
 comrak.workspace = true
 minijinja.workspace = true
 regex.workspace = true
-serde.workspace = true
-similar.workspace = true
-toml.workspace = true
+serde = { workspace = true, optional = true }
+similar = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
 unicode-width.workspace = true
 yaml-rust2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
 libtest-mimic.workspace = true
+similar.workspace = true
+
+[[bin]]
+name = "markmot"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli"
+required-features = ["cli"]
 
 [[test]]
 name = "fixtures"

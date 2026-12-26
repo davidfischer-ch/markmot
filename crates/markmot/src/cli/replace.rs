@@ -16,9 +16,9 @@ pub(crate) enum Outcome {
 
 /// Replace the page at `path`, which held `before` when it was read, by `after`. The page holds its
 /// former text or `after` whole at any time, a failure or a kill included, and keeps its owner, its
-/// group and its permissions. A link stays one, its target replaced. A page the user may not write,
-/// one whose owner or group the user may not give, and one with several hard links, which would
-/// part, are errors.
+/// group, its permissions and its extended attributes, on Linux its access control list among them.
+/// A link stays one, its target replaced. A page the user may not write, one whose owner, group or
+/// attributes the user may not give, and one with several hard links, which would part, are errors.
 ///
 /// The page is compared with `before` right before the rename: a change made after that comparison,
 /// in the time of one rename, is lost.
@@ -27,10 +27,9 @@ pub(crate) fn replace(path: &Path, before: &str, after: &str) -> io::Result<Outc
     // Opened for writing, never written: the rename alone would replace a read-only page.
     let page = OpenOptions::new().write(true).open(&target)?;
     let metadata = page.metadata()?;
-    drop(page);
     refuse_hard_links(&metadata)?;
     let temporary = temporary_beside(&target);
-    let outcome = write_new(&temporary, &metadata, after).and_then(|()| {
+    let outcome = write_new(&temporary, &page, &metadata, after).and_then(|()| {
         if fs::read(&target)? != before.as_bytes() {
             return Ok(Outcome::Overtaken);
         }
@@ -60,9 +59,10 @@ fn refuse_hard_links(metadata: &Metadata) -> io::Result<()> {
     Ok(())
 }
 
-/// Write `text` to a new file at `path`, flushed to the disk, with the owner, the group and the
-/// permissions of the page of `metadata`, which it has before it holds any text.
-fn write_new(path: &Path, metadata: &Metadata, text: &str) -> io::Result<()> {
+/// Write `text` to a new file at `path`, flushed to the disk, with the owner, the group, the
+/// permissions and the extended attributes of `page`, of `metadata`, which it has before it holds
+/// any text.
+fn write_new(path: &Path, page: &File, metadata: &Metadata, text: &str) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     // Never readable by more people than the page, whose text it holds.
@@ -77,8 +77,12 @@ fn write_new(path: &Path, metadata: &Metadata, text: &str) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         give(&file, metadata.uid(), metadata.gid())?;
     }
-    // Last: a change of owner clears some of them.
+    // After the owner, a change of which clears some of them.
     file.set_permissions(metadata.permissions())?;
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    super::attributes::copy(page, &file)?;
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    let _ = page;
     file.write_all(text.as_bytes())?;
     file.sync_all()
 }
@@ -113,6 +117,8 @@ fn temporary_beside(target: &Path) -> PathBuf {
 #[expect(clippy::disallowed_methods, reason = "the tests write their own pages")]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::cli::attributes::{self, ACCESS_LIST};
 
     /// Return an empty folder for the test `name`.
     fn folder(name: &str) -> PathBuf {
@@ -211,6 +217,88 @@ mod tests {
                 Outcome::Replaced
             );
             assert_eq!(fs::metadata(&page).unwrap().gid(), group);
+        }
+        assert_eq!(take_names(&folder), ["page.md"]);
+    }
+
+    /// The entries of an access control list as Linux holds them, those of the owner, of the user
+    /// `named`, of the group and of the others, under a mask, each with its permissions.
+    #[cfg(target_os = "linux")]
+    fn access_list(named: u32) -> Vec<u8> {
+        let none = u32::MAX;
+        let entries: [(u16, u16, u32); 5] = [
+            (0x01, 6, none),
+            (0x02, 4, named),
+            (0x04, 0, none),
+            (0x10, 4, none),
+            (0x20, 0, none),
+        ];
+        let mut list = 2_u32.to_le_bytes().to_vec();
+        for (kind, permissions, id) in entries {
+            list.extend(kind.to_le_bytes());
+            list.extend(permissions.to_le_bytes());
+            list.extend(id.to_le_bytes());
+        }
+        list
+    }
+
+    /// Give the file at `path` the attribute `name`, and return whether its file system takes it.
+    #[cfg(target_os = "linux")]
+    fn set_attribute(path: &Path, name: &str, value: &[u8]) -> bool {
+        use rustix::fs::{XattrFlags, setxattr};
+
+        match setxattr(path, name, value, XattrFlags::empty()) {
+            Err(rustix::io::Errno::NOTSUP) => false,
+            set => {
+                set.unwrap();
+                true
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_replaced_page_keeps_its_attributes_and_its_access_control_list() {
+        let folder = folder("attributes");
+        let page = folder.join("page.md");
+        fs::write(&page, "before").unwrap();
+        let list = access_list(12_345);
+        let supported = set_attribute(&page, "user.note", b"kept")
+            && set_attribute(&page, "system.posix_acl_access", &list);
+        if supported {
+            let mode = fs::metadata(&page).unwrap().permissions();
+            assert_eq!(
+                replace(&page, "before", "after").unwrap(),
+                Outcome::Replaced
+            );
+            let written = File::open(&page).unwrap();
+            assert_eq!(attributes::value(&written, c"user.note").unwrap(), b"kept");
+            assert_eq!(attributes::value(&written, ACCESS_LIST).unwrap(), list);
+            assert_eq!(written.metadata().unwrap().permissions(), mode);
+        }
+        assert_eq!(take_names(&folder), ["page.md"]);
+    }
+
+    /// The folder gives the user 12345 every new file to read, and the page was closed to them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_replaced_page_takes_no_access_control_list_from_its_folder() {
+        use std::fs::Permissions;
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = folder("folder-list");
+        let page = folder.join("page.md");
+        fs::write(&page, "before").unwrap();
+        fs::set_permissions(&page, Permissions::from_mode(0o640)).unwrap();
+        if set_attribute(&folder, "system.posix_acl_default", &access_list(12_345)) {
+            assert_eq!(
+                replace(&page, "before", "after").unwrap(),
+                Outcome::Replaced
+            );
+            let written = File::open(&page).unwrap();
+            assert!(attributes::value(&written, ACCESS_LIST).is_err());
+            let mode = written.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o640);
         }
         assert_eq!(take_names(&folder), ["page.md"]);
     }

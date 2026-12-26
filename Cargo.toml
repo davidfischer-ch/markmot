@@ -16,11 +16,11 @@ publish = false
 clap = { version = "4.6.10", features = ["derive"] }
 # Pinned: the render check compares the trees this release builds.
 comrak = { version = "=1.4.0", default-features = false }
-libc = "0.2.192"
 libtest-mimic = "0.8.2"
 # Pinned: `unstable_machinery`, the lexer, changes between releases.
 minijinja = { version = "=3.1.0", default-features = false, features = ["unstable_machinery"] }
 regex = "1.13.2"
+rustix = { version = "1.1.7", default-features = false, features = ["fs", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 similar = "3.3.0"
 toml = "1.2.3"

@@ -13,15 +13,27 @@ use crate::wrap;
 /// The width past which a column is not aligned, whatever the line width: one long cell would pad
 /// every row of its table to it.
 const MAX_COLUMN: usize = 200;
+/// The times its length as typed a table takes at most once aligned, `PADDING_ALLOWANCE` bytes
+/// aside.
+const MAX_PADDING: usize = 4;
+/// The bytes a table takes once aligned whatever its length as typed.
+const PADDING_ALLOWANCE: usize = 4 << 10;
 
 /// Return the table `rows` formatted within `width`, or the rows trimmed when they do not form one
-/// table: a header, a separator and rows of the header's cell count.
+/// table: a header, a separator and rows of the header's cell count. A table with a row above its
+/// last one ending on two spaces, which CommonMark reads as a line break, keeps its rows as
+/// written.
 pub(crate) fn format(rows: &[&str], width: LineWidth) -> Vec<String> {
-    let trimmed: Vec<String> = rows
+    let owned = |rows: &[&str]| rows.iter().map(|row| (*row).to_owned()).collect();
+    let (_, above) = rows.split_last().expect("a table opens on a row");
+    if above.iter().any(|row| row.ends_with("  ")) {
+        return owned(rows);
+    }
+    let trimmed: Vec<&str> = rows
         .iter()
-        .map(|row| row.trim_end_matches(wrap::is_break_space).to_owned())
+        .map(|row| row.trim_end_matches(wrap::is_break_space))
         .collect();
-    let cells: Vec<Vec<String>> = trimmed.iter().map(|row| split_cells(row)).collect();
+    let cells: Vec<Vec<&str>> = trimmed.iter().map(|row| split_cells(row)).collect();
     // CommonMark, which reads no table, reads a code span across a `|` or a line: padding would
     // change its text.
     let crossing = wrap::code_spans(&trimmed.join("\n"))
@@ -29,9 +41,9 @@ pub(crate) fn format(rows: &[&str], width: LineWidth) -> Vec<String> {
         .any(|span| span.contains(['|', '\n']));
     // Python-Markdown reads no table whose header and separator disagree on their outer pipes.
     let pipes = |row: &str| (row.trim_start().starts_with('|'), row.ends_with('|'));
-    let agreeing = trimmed.len() < 2 || pipes(&trimmed[0]) == pipes(&trimmed[1]);
+    let agreeing = trimmed.len() < 2 || pipes(trimmed[0]) == pipes(trimmed[1]);
     if !is_well_formed(&cells) || crossing || !agreeing {
-        return trimmed;
+        return owned(&trimmed);
     }
     let columns = cells[0].len();
     // A separator written `| --- |` keeps its spaces; one written `|---|` fills them with dashes.
@@ -46,15 +58,17 @@ pub(crate) fn format(rows: &[&str], width: LineWidth) -> Vec<String> {
                 .max()
                 .unwrap_or(0)
                 .max(if spaced {
-                    colons(&cells[1][column]) + 1
+                    colons(cells[1][column]) + 1
                 } else {
                     1
                 })
         })
         .collect();
     let aligned = widths.iter().sum::<usize>() + 3 * columns + 1;
+    let typed: usize = rows.iter().map(|row| row.len()).sum();
     if widths.iter().all(|&width| width <= MAX_COLUMN)
         && width.columns().is_none_or(|width| aligned <= width)
+        && aligned.saturating_mul(rows.len()) <= MAX_PADDING * typed + PADDING_ALLOWANCE
     {
         return cells
             .iter()
@@ -71,16 +85,16 @@ pub(crate) fn format(rows: &[&str], width: LineWidth) -> Vec<String> {
             })
             .collect();
     }
-    if pipes(&trimmed[0]) == (false, false) {
+    if pipes(trimmed[0]) == (false, false) {
         // The separator takes outer pipes, which the header has not.
-        return trimmed;
+        return owned(&trimmed);
     }
     // Each header cell as written, its padding included, fixes its column's separator.
-    let header_widths: Vec<usize> = raw_cells(&trimmed[0])
+    let header_widths: Vec<usize> = raw_cells(trimmed[0])
         .iter()
         .map(|cell| cell.width().saturating_sub(2).max(1))
         .collect();
-    let mut formatted = trimmed;
+    let mut formatted: Vec<String> = owned(&trimmed);
     formatted[1] = separator(&cells[1], &header_widths, spaced);
     formatted
 }
@@ -88,13 +102,13 @@ pub(crate) fn format(rows: &[&str], width: LineWidth) -> Vec<String> {
 /// Return whether `rows` form one table of two columns or more, which Python-Markdown reads as a
 /// table whether or not a row opens on a pipe. A one-column table needs a pipe on every row.
 pub(crate) fn is_table(rows: &[&str]) -> bool {
-    let cells: Vec<Vec<String>> = rows.iter().map(|row| split_cells(row)).collect();
+    let cells: Vec<Vec<&str>> = rows.iter().map(|row| split_cells(row)).collect();
     is_well_formed(&cells) && cells[0].len() >= 2
 }
 
 /// Return whether `cells` form one table: a header, a separator and rows of the header's cell
 /// count.
-fn is_well_formed(cells: &[Vec<String>]) -> bool {
+fn is_well_formed(cells: &[Vec<&str>]) -> bool {
     cells.len() >= 2
         && cells.iter().all(|row| row.len() == cells[0].len())
         && cells[1].iter().all(|cell| is_separator_cell(cell))
@@ -102,7 +116,7 @@ fn is_well_formed(cells: &[Vec<String>]) -> bool {
 
 /// Return the separator row: each column's dashes filling its width, and both spaces unless
 /// `spaced`, its alignment colons kept.
-fn separator(cells: &[String], widths: &[usize], spaced: bool) -> String {
+fn separator(cells: &[&str], widths: &[usize], spaced: bool) -> String {
     let columns = cells.iter().zip(widths).map(|(cell, &width)| {
         let left = cell.starts_with(':');
         let right = cell.len() > 1 && cell.ends_with(':');
@@ -136,16 +150,16 @@ fn is_separator_cell(cell: &str) -> bool {
 }
 
 /// Split a row into its trimmed cells at each `|` neither escaped nor inside a code span.
-fn split_cells(row: &str) -> Vec<String> {
+fn split_cells(row: &str) -> Vec<&str> {
     raw_cells(row)
-        .iter()
-        .map(|cell| cell.trim_matches(wrap::is_break_space).to_owned())
+        .into_iter()
+        .map(|cell| cell.trim_matches(wrap::is_break_space))
         .collect()
 }
 
 /// Split a row into its cells as written, padding included, at each `|` neither escaped nor inside
 /// a code span.
-fn raw_cells(row: &str) -> Vec<String> {
+fn raw_cells(row: &str) -> Vec<&str> {
     let row = row.trim_matches(wrap::is_break_space);
     let row = row.strip_prefix('|').unwrap_or(row);
     let escapes = row
@@ -158,10 +172,10 @@ fn raw_cells(row: &str) -> Vec<String> {
     let mut cells = Vec::new();
     let mut from = 0;
     for pipe in cell_pipes(row) {
-        cells.push(row[from..pipe].to_owned());
+        cells.push(&row[from..pipe]);
         from = pipe + 1;
     }
-    cells.push(row[from..].to_owned());
+    cells.push(&row[from..]);
     cells
 }
 
@@ -254,6 +268,25 @@ fn cell_pipes(row: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_is_aligned_only_up_to_a_few_times_its_length() {
+        let table = |rows: usize| {
+            let mut table = vec![
+                "| a |",
+                "|---|",
+                "| a long cell, the one that sets the width |",
+            ];
+            table.extend(vec!["| b |"; rows]);
+            table
+        };
+        let length = |rows: &[String]| rows.iter().map(String::len).sum::<usize>();
+        let few = format(&table(50), LineWidth::OFF);
+        assert!(few.iter().all(|row| row.len() == few[0].len()));
+        let many = table(5_000);
+        let formatted = format(&many, LineWidth::OFF);
+        assert_eq!(length(&formatted), many.iter().map(|row| row.len()).sum());
+    }
 
     #[test]
     fn a_pipe_in_a_code_span_or_escaped_splits_nothing() {

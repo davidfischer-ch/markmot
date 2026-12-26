@@ -1,18 +1,85 @@
 //! YAML read from files nobody vouches for, `mkdocs.yml` and a page's front matter, as `PyYAML`
-//! reads it, with a bound on what its aliases expand to and on its nesting.
+//! reads it for MkDocs, its merge keys and its `!ENV` tags included, with a bound on the nodes its
+//! aliases expand to and on its nesting.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use yaml_rust2::parser::{Parser, Tag};
 use yaml_rust2::scanner::{Marker, ScanError, TScalarStyle};
-use yaml_rust2::yaml::Hash;
 use yaml_rust2::{Event, Yaml};
 
-/// The nodes a text may expand to, each alias counted as the nodes it copies.
+/// The nodes a text may hold, those its aliases copy included.
 const MAX_NODES: usize = 100_000;
-
+/// The bytes of a scalar that count as one node more.
+const NODE_BYTES: usize = 100;
 /// The levels of sequences and mappings a text may nest.
 const MAX_DEPTH: usize = 64;
+
+/// The key whose mappings are merged into the one holding it.
+const MERGE_KEY: &str = "<<";
+/// What `!!` stands for in a tag.
+const CORE_TAGS: &str = "tag:yaml.org,2002:";
+
+/// A node of a document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Node {
+    /// No value.
+    #[default]
+    Null,
+    /// A boolean.
+    Boolean(bool),
+    /// A number, as written.
+    Number(String),
+    /// Any other scalar.
+    Text(String),
+    /// A sequence.
+    Sequence(Vec<Self>),
+    /// A mapping.
+    Mapping(BTreeMap<Self, Self>),
+    /// An environment variable, `!ENV NAME` or `!ENV [NAME, default]`, which is not read.
+    Variable {
+        /// Its name, the first one when several are given.
+        name: String,
+        /// Its value when it is not set, `None` when none is given.
+        default: Option<Box<Self>>,
+    },
+}
+
+impl Node {
+    /// Return the value of `key`, `None` when the node is no mapping that holds it.
+    pub(crate) fn get(&self, key: &str) -> Option<&Self> {
+        let Self::Mapping(entries) = self else {
+            return None;
+        };
+        entries.get(&Self::Text(key.to_owned()))
+    }
+
+    /// Return the node, or the default of the variable it is; the name of that variable when it has
+    /// none.
+    pub(crate) fn value(&self) -> Result<&Self, &str> {
+        let mut node = self;
+        while let Self::Variable { name, default } = node {
+            node = default.as_deref().ok_or(name.as_str())?;
+        }
+        Ok(node)
+    }
+
+    /// Return the boolean the node is, `None` when it is another node.
+    pub(crate) fn as_boolean(&self) -> Option<bool> {
+        let Self::Boolean(boolean) = self else {
+            return None;
+        };
+        Some(*boolean)
+    }
+
+    /// Return the text the node is, `None` when it is another node.
+    pub(crate) fn as_text(&self) -> Option<&str> {
+        let Self::Text(text) = self else {
+            return None;
+        };
+        Some(text)
+    }
+}
 
 /// Why a text is not read.
 #[derive(Debug)]
@@ -52,129 +119,274 @@ struct Open {
 /// What an `Open` node holds.
 enum Content {
     /// The entries of a sequence.
-    Sequence(Vec<Yaml>),
-    /// The entries of a mapping, and the key whose value comes next.
-    Mapping(Hash, Option<Yaml>),
+    Sequence(Vec<Node>),
+    /// A mapping.
+    Mapping {
+        /// Its own entries.
+        entries: BTreeMap<Node, Node>,
+        /// The entries its merge keys give, which its own ones override.
+        merged: BTreeMap<Node, Node>,
+        /// The key whose value comes next.
+        key: Option<Key>,
+    },
+    /// The sequence of an `!ENV` tag.
+    Variable {
+        /// The first of its names, once read.
+        name: Option<String>,
+        /// Its names, then its default when there are two entries or more.
+        entries: Vec<Node>,
+    },
+}
+
+/// A key of a mapping.
+enum Key {
+    /// One of its own.
+    Own(Node),
+    /// The merge key.
+    Merge,
 }
 
 impl Content {
-    /// Add `node`, the next one read. A key given twice takes its last value.
-    fn push(&mut self, node: Yaml) {
+    /// Return the content of a sequence tagged `tag`, still empty.
+    fn sequence(tag: Option<&Tag>) -> Self {
+        if tag.is_some_and(is_variable) {
+            Self::Variable {
+                name: None,
+                entries: Vec::new(),
+            }
+        } else {
+            Self::Sequence(Vec::new())
+        }
+    }
+
+    /// Return the content of a mapping, still empty.
+    fn mapping() -> Self {
+        Self::Mapping {
+            entries: BTreeMap::new(),
+            merged: BTreeMap::new(),
+            key: None,
+        }
+    }
+
+    /// Return whether the node read next is a key of a mapping.
+    fn takes_key(&self) -> bool {
+        matches!(self, Self::Mapping { key: None, .. })
+    }
+
+    /// Add `node`, the next one read, or return what is wrong with it. A key given twice takes its
+    /// last value.
+    fn push(&mut self, node: Node) -> Result<(), String> {
         match self {
-            Self::Sequence(entries) => entries.push(node),
-            Self::Mapping(entries, key) => match key.take() {
-                Some(key) => {
+            Self::Sequence(entries) | Self::Variable { entries, .. } => entries.push(node),
+            Self::Mapping {
+                entries,
+                merged,
+                key,
+            } => match key.take() {
+                None => *key = Some(Key::Own(node)),
+                Some(Key::Own(key)) => {
                     entries.insert(key, node);
                 }
-                None => *key = Some(node),
+                Some(Key::Merge) => merge(merged, node)?,
             },
         }
+        Ok(())
+    }
+
+    /// Return the node, all of it read, or what is wrong with it.
+    fn close(self) -> Result<Node, String> {
+        match self {
+            Self::Sequence(entries) => Ok(Node::Sequence(entries)),
+            Self::Mapping {
+                entries,
+                mut merged,
+                ..
+            } => {
+                merged.extend(entries);
+                Ok(Node::Mapping(merged))
+            }
+            Self::Variable { name, mut entries } => {
+                let default = entries.pop().filter(|_| !entries.is_empty());
+                Ok(Node::Variable {
+                    name: name.ok_or("!ENV takes the name of a variable")?,
+                    default: default.map(Box::new),
+                })
+            }
+        }
     }
 }
 
-/// Return the first document of `text`, `Yaml::Null` when it has none, or an error when its aliases
-/// expand past `MAX_NODES` nodes or it nests past `MAX_DEPTH` levels.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "yaml-rust2's parser `Event`, read for the events that make a node"
-)]
-pub(crate) fn load(text: &str) -> Result<Yaml, Malformed> {
-    let mut parser = Parser::new_from_str(text);
-    // Each anchored node and its size, and the collections still open, the innermost last.
-    let mut anchored: HashMap<usize, (Yaml, usize)> = HashMap::new();
-    let mut open: Vec<Open> = Vec::new();
-    let mut document = None;
-    loop {
-        let (event, mark) = parser.next_token()?;
-        let size = match &event {
-            Event::Alias(anchor) => anchored.get(anchor).map_or(1, |(_, size)| *size),
-            Event::SequenceEnd | Event::MappingEnd => open.last().map_or(1, |last| last.size),
-            _ => 1,
+/// Add to `merged` the entries of `node`, the value of a merge key: a mapping, or a sequence of
+/// them of which the first one holding a key gives its value.
+fn merge(merged: &mut BTreeMap<Node, Node>, node: Node) -> Result<(), String> {
+    let sources = match node {
+        Node::Sequence(sources) => sources,
+        Node::Null
+        | Node::Boolean(_)
+        | Node::Number(_)
+        | Node::Text(_)
+        | Node::Mapping(_)
+        | Node::Variable { .. } => vec![node],
+    };
+    for source in sources.into_iter().rev() {
+        let Node::Mapping(entries) = source else {
+            return Err(format!("{MERGE_KEY} takes a mapping or a list of them"));
         };
-        // Counted before an alias is copied.
-        let parent = match &event {
-            Event::SequenceEnd | Event::MappingEnd => open.len().checked_sub(2),
-            _ => open.len().checked_sub(1),
-        };
-        let expanded = parent.map_or(size, |parent| open[parent].size.saturating_add(size));
-        if expanded > MAX_NODES {
-            let message = format!("YAML aliases expanding past {MAX_NODES} nodes");
-            return Err(Malformed::at(mark, message));
+        merged.extend(entries);
+    }
+    Ok(())
+}
+
+/// What is read of a document.
+#[derive(Default)]
+struct Reader {
+    /// The document, once its end is read.
+    document: Node,
+    /// The nodes made, their copies included.
+    count: usize,
+    /// Each anchored node, and the nodes it holds.
+    anchored: HashMap<usize, (Node, usize)>,
+    /// The collections still open, the innermost last.
+    open: Vec<Open>,
+}
+
+impl Reader {
+    /// Count `size` nodes more, before they are made.
+    fn count(&mut self, size: usize) -> Result<(), String> {
+        self.count = self.count.saturating_add(size);
+        if self.count > MAX_NODES {
+            return Err(format!(
+                "YAML over {MAX_NODES} nodes, those its aliases copy included"
+            ));
         }
-        let (node, anchor) = match event {
-            Event::StreamEnd => break,
+        Ok(())
+    }
+
+    /// Read `event` on, or return what is wrong with it.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "yaml-rust2's parser `Event`, read for the events that make a node"
+    )]
+    fn read(&mut self, event: Event) -> Result<(), String> {
+        let (node, size, anchor) = match event {
             Event::Scalar(value, style, anchor, tag) => {
-                (scalar(value, style, tag.as_ref()), anchor)
+                let size = 1 + value.len() / NODE_BYTES;
+                self.count(size)?;
+                match self.open.last_mut().map(|open| &mut open.content) {
+                    Some(content)
+                        if content.takes_key() && is_merge_key(&value, style, tag.as_ref()) =>
+                    {
+                        if let Content::Mapping { key, .. } = content {
+                            *key = Some(Key::Merge);
+                        }
+                        return Ok(());
+                    }
+                    Some(Content::Variable {
+                        name: name @ None, ..
+                    }) => *name = Some(value.clone()),
+                    _ => {}
+                }
+                (scalar(value, style, tag.as_ref()), size, anchor)
             }
             Event::Alias(anchor) => {
-                let node = anchored.get(&anchor).map(|(node, _)| node.clone());
-                (node.unwrap_or(Yaml::BadValue), 0)
+                let size = self.anchored.get(&anchor).map(|(_, size)| *size);
+                self.count(size.ok_or("YAML: an alias inside the node it stands for")?)?;
+                let (node, size) = &self.anchored[&anchor];
+                (node.clone(), *size, 0)
             }
-            Event::SequenceStart(anchor, _) => {
-                open.push(Open {
-                    anchor,
-                    size: 1,
-                    content: Content::Sequence(Vec::new()),
-                });
-                if open.len() > MAX_DEPTH {
-                    return Err(too_deep(mark));
-                }
-                continue;
+            Event::SequenceStart(anchor, tag) => {
+                return self.open(anchor, Content::sequence(tag.as_ref()));
             }
-            Event::MappingStart(anchor, _) => {
-                open.push(Open {
-                    anchor,
-                    size: 1,
-                    content: Content::Mapping(Hash::new(), None),
-                });
-                if open.len() > MAX_DEPTH {
-                    return Err(too_deep(mark));
-                }
-                continue;
-            }
+            Event::MappingStart(anchor, _) => return self.open(anchor, Content::mapping()),
             Event::SequenceEnd | Event::MappingEnd => {
-                let Some(closed) = open.pop() else {
-                    continue;
+                let Some(closed) = self.open.pop() else {
+                    return Ok(());
                 };
-                let node = match closed.content {
-                    Content::Sequence(entries) => Yaml::Array(entries),
-                    Content::Mapping(entries, _) => Yaml::Hash(entries),
-                };
-                (node, closed.anchor)
+                (closed.content.close()?, closed.size, closed.anchor)
             }
-            _ => continue,
+            _ => return Ok(()),
         };
         if anchor > 0 {
-            anchored.insert(anchor, (node.clone(), size));
+            self.count(size)?;
+            self.anchored.insert(anchor, (node.clone(), size));
         }
-        match open.last_mut() {
-            Some(parent) => {
-                parent.size = expanded;
-                parent.content.push(node);
-            }
-            None => {
-                document.get_or_insert(node);
-            }
-        }
+        let Some(parent) = self.open.last_mut() else {
+            self.document = node;
+            return Ok(());
+        };
+        parent.size += size;
+        parent.content.push(node)
     }
-    Ok(document.unwrap_or(Yaml::Null))
+
+    /// Open a collection of `anchor`, whose content is still empty.
+    fn open(&mut self, anchor: usize, content: Content) -> Result<(), String> {
+        self.count(1)?;
+        self.open.push(Open {
+            anchor,
+            size: 1,
+            content,
+        });
+        if self.open.len() > MAX_DEPTH {
+            return Err(format!("YAML nested over {MAX_DEPTH} levels"));
+        }
+        Ok(())
+    }
 }
 
-/// Return the error of a text nested past `MAX_DEPTH` levels at `mark`.
-fn too_deep(mark: Marker) -> Malformed {
-    Malformed::at(mark, format!("YAML nested over {MAX_DEPTH} levels"))
+/// Return the first document of `text`, `Node::Null` when it has none, or an error when it holds
+/// more than `MAX_NODES` nodes or nests past `MAX_DEPTH` levels. What follows it is not read.
+pub(crate) fn load(text: &str) -> Result<Node, Malformed> {
+    let mut parser = Parser::new_from_str(text);
+    let mut reader = Reader::default();
+    loop {
+        let (event, mark) = parser.next_token()?;
+        if matches!(event, Event::DocumentEnd | Event::StreamEnd) {
+            return Ok(reader.document);
+        }
+        reader
+            .read(event)
+            .map_err(|message| Malformed::at(mark, message))?;
+    }
+}
+
+/// Return whether `tag` makes an environment variable of its node.
+fn is_variable(tag: &Tag) -> bool {
+    tag.handle == "!" && tag.suffix == "ENV"
+}
+
+/// Return whether the scalar `value`, written in `style` with `tag`, is the merge key.
+fn is_merge_key(value: &str, style: TScalarStyle, tag: Option<&Tag>) -> bool {
+    match tag {
+        Some(tag) => tag.handle == CORE_TAGS && tag.suffix == "merge",
+        None => style == TScalarStyle::Plain && value == MERGE_KEY,
+    }
 }
 
 /// Return the scalar `value`, written in `style` with `tag`: a plain one without a tag resolves as
-/// YAML 1.1 has it, `yes` and `off` being booleans; any other is a string.
-fn scalar(value: String, style: TScalarStyle, tag: Option<&Tag>) -> Yaml {
+/// YAML 1.1 has it, `yes` and `off` being booleans; any other is a text, or the variable `!ENV`
+/// names.
+fn scalar(value: String, style: TScalarStyle, tag: Option<&Tag>) -> Node {
+    if tag.is_some_and(is_variable) {
+        return Node::Variable {
+            name: value,
+            default: None,
+        };
+    }
     if style != TScalarStyle::Plain || tag.is_some() {
-        return Yaml::String(value);
+        return Node::Text(value);
     }
     match value.as_str() {
-        "yes" | "Yes" | "YES" | "on" | "On" | "ON" => Yaml::Boolean(true),
-        "no" | "No" | "NO" | "off" | "Off" | "OFF" => Yaml::Boolean(false),
-        _ => Yaml::from_str(&value),
+        "" | "~" | "null" | "Null" | "NULL" => Node::Null,
+        "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => {
+            Node::Boolean(true)
+        }
+        "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => {
+            Node::Boolean(false)
+        }
+        _ if matches!(Yaml::from_str(&value), Yaml::Integer(_) | Yaml::Real(_)) => {
+            Node::Number(value)
+        }
+        _ => Node::Text(value),
     }
 }
 
@@ -184,10 +396,33 @@ mod tests {
 
     use super::*;
 
+    /// Return the value `path`, keys split by dots, gives in `text`.
+    fn read(text: &str, path: &str) -> Node {
+        let document = load(text).unwrap();
+        let mut node = &document;
+        for key in path.split('.') {
+            node = node
+                .get(key)
+                .unwrap_or_else(|| panic!("no {path} in {document:?}"));
+        }
+        node.clone()
+    }
+
+    /// Return the text node of `value`.
+    fn text(value: &str) -> Node {
+        Node::Text(value.to_owned())
+    }
+
+    /// Return the message of the error reading `text`.
+    fn message(text: &str) -> String {
+        load(text).unwrap_err().message
+    }
+
     #[test]
     fn an_alias_counts_the_nodes_it_copies() {
         let small = "a: &a [x, y]\nb: [*a, *a]\n";
-        assert_eq!(load(small).unwrap()["b"][1][0].as_str(), Some("x"));
+        let pair = Node::Sequence(vec![text("x"), text("y")]);
+        assert_eq!(read(small, "b"), Node::Sequence(vec![pair.clone(), pair]));
         let mut bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n".to_owned();
         for level in 1..9 {
             let row = vec![format!("*a{}", level - 1); 10].join(", ");
@@ -197,21 +432,103 @@ mod tests {
         assert!(error.message.contains("aliases"), "{}", error.message);
         assert_eq!(error.line, 5);
         let deep = format!("a: {}{}\n", "[".repeat(65), "]".repeat(65));
-        assert!(load(&deep).unwrap_err().message.contains("nested"));
+        assert!(message(&deep).contains("nested"));
+    }
+
+    /// Each anchor keeps a copy of its node: sixty of them, one in the other, over two thousand
+    /// nodes keep sixty times as many.
+    #[test]
+    fn an_anchor_counts_the_nodes_it_keeps() {
+        let nested = |levels: usize| {
+            let mut text = String::new();
+            for level in 0..levels {
+                write!(text, "&a{level} [").unwrap();
+            }
+            text + &"x, ".repeat(2_000) + &"]".repeat(levels) + "\n"
+        };
+        assert!(load(&nested(10)).is_ok());
+        assert!(message(&nested(60)).contains("over 100000 nodes"));
+    }
+
+    #[test]
+    fn a_long_text_copied_counts_its_length() {
+        let copies = |length: usize| {
+            format!(
+                "a: &a {}\nb: [{}]\n",
+                "x".repeat(length),
+                "*a, ".repeat(1_000)
+            )
+        };
+        assert!(load(&copies(9_000)).is_ok());
+        assert!(message(&copies(11_000)).contains("over 100000 nodes"));
+    }
+
+    #[test]
+    fn the_first_document_is_read_alone() {
+        let first = "a: b\n---\nc: [d\n";
+        assert_eq!(read(first, "a"), text("b"));
+        let bomb = format!("a: b\n---\n[{}]\n", "x, ".repeat(MAX_NODES));
+        assert_eq!(read(&bomb, "a"), text("b"));
     }
 
     #[test]
     fn a_text_reads_as_pyyaml_reads_it() {
-        let text = "a: 1\nb: [yes, 'no', off, null, 2]\na: {c: x}\na: last\nd: !!str 1\n";
-        let document = load(text).unwrap();
-        assert_eq!(document["a"].as_str(), Some("last"));
-        assert_eq!(document["b"][0].as_bool(), Some(true));
-        assert_eq!(document["b"][1].as_str(), Some("no"));
-        assert_eq!(document["b"][2].as_bool(), Some(false));
-        assert!(document["b"][3].is_null());
-        assert_eq!(document["d"].as_str(), Some("1"));
-        assert_eq!(load("").unwrap(), Yaml::Null);
-        assert_eq!(load("a: b\n---\nc: d\n").unwrap()["a"].as_str(), Some("b"));
+        let written = "a: 1\nb: [yes, 'no', off, null, 2]\na: {c: x}\na: last\nd: !!str 1\n";
+        assert_eq!(read(written, "a"), text("last"));
+        assert_eq!(
+            read(written, "b"),
+            Node::Sequence(vec![
+                Node::Boolean(true),
+                text("no"),
+                Node::Boolean(false),
+                Node::Null,
+                Node::Number("2".to_owned()),
+            ])
+        );
+        assert_eq!(read(written, "d"), text("1"));
+        assert_eq!(load("").unwrap(), Node::Null);
+    }
+
+    #[test]
+    fn a_merge_key_gives_what_the_mapping_leaves_out() {
+        let base = "x: &x {a: x, b: x, c: x}\ny: &y {b: y, c: y, d: y}\n";
+        let of = |mapping: &str, key: &str| read(&format!("{base}m: {mapping}\n"), key);
+        for mapping in [
+            "{<<: *x, a: own}",
+            "{a: own, <<: *x}",
+            "{!!merge <<: *x, a: own}",
+        ] {
+            assert_eq!(of(mapping, "m.a"), text("own"), "{mapping}");
+            assert_eq!(of(mapping, "m.b"), text("x"), "{mapping}");
+        }
+        // The first mapping of a list gives a key, and the last merge key.
+        assert_eq!(of("{<<: [*x, *y]}", "m.b"), text("x"));
+        assert_eq!(of("{<<: [*x, *y]}", "m.d"), text("y"));
+        assert_eq!(of("{<<: *x, <<: *y}", "m.b"), text("y"));
+        assert_eq!(read("m: {'<<': a}\n", "m.<<"), text("a"));
+        for wrong in ["a: {<<: b}\n", "a: {<<: [b]}\n", "a: {<<: }\n"] {
+            assert!(message(wrong).contains("<< takes"), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn an_environment_variable_is_its_default() {
+        let value = |written: &str| {
+            let node = read(&format!("a: {written}\n"), "a");
+            node.value().cloned().map_err(str::to_owned)
+        };
+        assert_eq!(value("!ENV [ONE, b]"), Ok(text("b")));
+        assert_eq!(value("!ENV [ONE, TWO, false]"), Ok(Node::Boolean(false)));
+        assert_eq!(value("!ENV [ONE, !ENV [TWO, b]]"), Ok(text("b")));
+        for written in ["!ENV NO", "!ENV [NO]", "!ENV [ONE, !ENV NO]"] {
+            assert_eq!(value(written), Err("NO".to_owned()), "{written}");
+        }
+        assert!(message("a: !ENV []\n").contains("!ENV takes"));
+    }
+
+    #[test]
+    fn an_alias_inside_its_own_node_is_an_error() {
+        assert!(message("a: &a [*a]\n").contains("alias"));
     }
 
     #[test]

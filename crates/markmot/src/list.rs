@@ -15,18 +15,43 @@ use regex::Regex;
 
 use crate::blocks::{
     LIST_ITEM, Options, breaks_after_text, closes_fence, fence_end, format_quote, html_block_tag,
-    interrupts_paragraph, introduces_list, is_blank, is_container_line, is_description,
-    is_plain_paragraph, is_verbatim_paragraph, leading_spaces, leaves_spaced, opening_fence,
-    opens_list, paragraph,
+    indentation, interrupts_paragraph, introduces_list, is_blank, is_container_line,
+    is_description, is_plain_paragraph, is_verbatim_paragraph, leading_spaces, leaves_spaced,
+    opening_fence, opens_list, paragraph,
 };
 use crate::jinja::is_continued;
 use crate::settings::{Bullet, LineWidth};
-use crate::verify;
+use crate::{outgrows, verify};
 
 /// A task list checkbox opening an item's text, as `pymdownx.tasklist` reads one, and the spaces
 /// after it.
 static CHECKBOX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\[[ xX]\](?: +|$)").expect("a valid pattern"));
+
+/// How the renderers read what follows an item's marker on its line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// Alike, as the item's text.
+    Text,
+    /// Nothing follows it, the text being on the lines below: Python-Markdown reads the item as a
+    /// paragraph.
+    Lone,
+    /// Text past four spaces, which CommonMark reads as indented code.
+    Code,
+}
+
+impl Opening {
+    /// Return the opening of an item whose `text` follows its marker after `spaces` of them.
+    fn of(text: &str, spaces: usize) -> Self {
+        if is_blank(text) {
+            Self::Lone
+        } else if spaces > 4 {
+            Self::Code
+        } else {
+            Self::Text
+        }
+    }
+}
 
 /// One list item.
 struct Item<'a> {
@@ -44,9 +69,8 @@ struct Item<'a> {
     /// Whether a line under one of its blocks, short of its text, ends it for CommonMark, where
     /// Python-Markdown reads that line in the item.
     lazy_end: bool,
-    /// Whether its marker stands alone on its line, its text on the lines below: Python-Markdown
-    /// reads the item as a paragraph.
-    lone: bool,
+    /// What follows its marker on its line.
+    opening: Opening,
     /// Its marker, as the source writes it.
     marker: String,
     /// The lines of its text.
@@ -66,16 +90,23 @@ impl Item<'_> {
     /// Return whether `marker`, opening a line right under the item's text and deeper than the
     /// item, is more of that text, as `lone_marker_is_text` reads it.
     fn takes_marker_as_text(&self, marker: &str) -> bool {
-        self.lone
+        self.opening == Opening::Lone
             && self
                 .text
                 .last()
                 .is_some_and(|above| lone_marker_is_text(&self.marker, above, marker))
     }
 
+    /// Return whether its text opens on a fence, after the markers of the items it opens on.
+    fn opens_on_fence(&self) -> bool {
+        self.text
+            .first()
+            .is_some_and(|line| opening_fence(text_of(line)).is_some())
+    }
+
     /// Return whether a line of the item belongs to a container written in `:::` or `///`, or a
-    /// block of it leaves an element open that keeps its spaces: the blocks after it are its
-    /// content, whichever way they read alone.
+    /// block of it leaves an element open that keeps its spaces, or its text opens on a fence: the
+    /// blocks after it are its content, whichever way they read alone.
     fn runs_over_blocks(&self) -> bool {
         let runs_over = |lines: &[&str]| {
             lines
@@ -83,7 +114,8 @@ impl Item<'_> {
                 .any(|line| is_container_line(line.trim_start()))
                 || leaves_spaced(lines).is_some()
         };
-        runs_over(&self.text)
+        self.opens_on_fence()
+            || runs_over(&self.text)
             || self
                 .nested
                 .iter()
@@ -97,6 +129,15 @@ impl Item<'_> {
 /// marker or a line above it that `introduces_list`.
 fn lone_marker_is_text(own: &str, above: &str, marker: &str) -> bool {
     marker != own && !introduces_list(above)
+}
+
+/// Return the text of `line` past the markers of the items it opens, one in the other.
+fn text_of(line: &str) -> &str {
+    let mut text = line;
+    while let Some(marker) = LIST_ITEM.find(text).filter(|marker| !marker.is_empty()) {
+        text = &text[marker.end()..];
+    }
+    text
 }
 
 /// Return the marker opening `line` as a list item, or `None`.
@@ -304,10 +345,10 @@ fn moves_whole(lines: &[&str], indent: usize) -> bool {
 }
 
 /// Return the index past the list opening at `start`: its items, their continuation lines, and
-/// what a blank line leaves inside it (another item, or a line indented by two spaces or more). The
-/// blank lines it ends on are the content of a fence never closed.
+/// what a blank line leaves inside it (another item, or a line indented by two columns or more).
+/// The blank lines it ends on are the content of a fence never closed.
 pub(crate) fn end(lines: &[&str], start: usize) -> usize {
-    let mut index = start + 1;
+    let mut index = opening_fence_end(lines, start).unwrap_or(start + 1);
     while index < lines.len() {
         let line = lines[index];
         if is_blank(line) {
@@ -315,22 +356,26 @@ pub(crate) fn end(lines: &[&str], start: usize) -> usize {
                 break;
             };
             let next = lines[index + offset];
-            if LIST_ITEM.is_match(next) || leading_spaces(next) >= 2 {
+            if LIST_ITEM.is_match(next) || indentation(next) >= 2 {
                 index += offset;
                 continue;
             }
             break;
         }
+        if let Some(end) = opening_fence_end(lines, index) {
+            index = end;
+            continue;
+        }
         // A fence under an item's line, short of the two spaces a nested block takes, ends the list
         // as a blank line before it would.
         if let Some(marker) = opening_fence(line) {
-            if leading_spaces(line) < 2 {
+            if indentation(line) < 2 {
                 break;
             }
             index = fence_end(lines, index, marker);
             continue;
         }
-        if leading_spaces(line) == 0 && !LIST_ITEM.is_match(line) && interrupts_paragraph(line) {
+        if indentation(line) == 0 && !LIST_ITEM.is_match(line) && interrupts_paragraph(line) {
             break;
         }
         // Python-Markdown reads a raw HTML block or a thematic break before the list around it.
@@ -344,6 +389,55 @@ pub(crate) fn end(lines: &[&str], start: usize) -> usize {
         index += 1;
     }
     index
+}
+
+/// Return the index past the fence the item on `lines[start]` opens on, `None` when it opens on
+/// none: the fence ends with its closing line, or with the item, above a line short of its text.
+fn opening_fence_end(lines: &[&str], start: usize) -> Option<usize> {
+    let text = text_of(lines[start]);
+    let column = lines[start].len() - text.len();
+    if column == 0 {
+        return None;
+    }
+    let marker = opening_fence(text)?;
+    for (offset, line) in lines[start + 1..].iter().enumerate() {
+        let index = start + 1 + offset;
+        if !is_blank(line) && indentation(line) < column {
+            let above = lines[..index].iter().rposition(|line| !is_blank(line));
+            return above.map(|above| above + 1);
+        }
+        if closes_fence(line, marker) {
+            return Some(index + 1);
+        }
+    }
+    Some(lines.len())
+}
+
+/// Return whether a tab sets the column of a block of the list `lines`: after a marker, or before
+/// the first line of a block.
+fn is_set_by_tabs(lines: &[&str]) -> bool {
+    let mut opens_block = true;
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        if is_blank(line) {
+            opens_block = true;
+            index += 1;
+            continue;
+        }
+        let text = line.trim_start();
+        let after_marker = LIST_ITEM
+            .captures(text)
+            .is_some_and(|item| item[3].contains('\t') && item[0].len() < text.len());
+        let fence = opening_fence(line);
+        let indented = line[..line.len() - text.len()].contains('\t');
+        if after_marker || indented && (opens_block || fence.is_some()) {
+            return true;
+        }
+        opens_block = fence.is_some();
+        index = fence.map_or(index + 1, |marker| fence_end(lines, index, marker));
+    }
+    false
 }
 
 /// Where `format` writes each item and block.
@@ -492,32 +586,39 @@ type Quotes = HashMap<(usize, usize, usize), Option<Vec<String>>>;
 /// Return the list's lines formatted, read with `options`, prose filled to `width`: nested at four
 /// spaces a level and tightened where the list reads the same to CommonMark, GitHub and GitLab
 /// (`verify`), each change given up alone where it would not, the list kept at its own indentation
-/// then, and at last with its own bullets. A block holding a line inside a Jinja tag spanning lines
-/// never moves, the tag's text with it: the list is kept as written when no layout leaves it in
-/// place.
+/// then, and at last with its own bullets; and kept as written when none reads the same. A block
+/// holding a line inside a Jinja tag spanning lines never moves, the tag's text with it.
 pub(crate) fn format(lines: &[&str], width: LineWidth, options: Options) -> Vec<String> {
+    let as_written = || lines.iter().map(|line| (*line).to_owned()).collect();
+    if is_set_by_tabs(lines) {
+        return as_written();
+    }
     let items = parse(lines);
     // A marker right under a block nested in an item, no blank line between, opens a list to
     // CommonMark and reads as text to Python-Markdown: the list is kept as written.
     // So does a marker right under the text of an item whose marker stands alone; and a list
     // holding such an item, which Python-Markdown reads as a paragraph, markers and all. A list
-    // holding what `runs_over_blocks` reads is kept too.
+    // holding what `runs_over_blocks` reads, or an item CommonMark alone reads as code, is kept
+    // too.
     let kept_whole = items
         .iter()
-        .any(|item| item.lone || item.runs_over_blocks())
+        .any(|item| item.opening != Opening::Text || item.runs_over_blocks())
         || items.iter().enumerate().any(|(index, item)| {
             index > 0
                 && item.blanks_before == 0
                 && (!items[index - 1].nested.is_empty()
-                    || (items[index - 1].lone && item.depth > items[index - 1].depth))
+                    || (items[index - 1].opening == Opening::Lone
+                        && item.depth > items[index - 1].depth))
         });
     if kept_whole {
-        return lines.iter().map(|line| (*line).to_owned()).collect();
+        return as_written();
     }
     let original = lines.join("\n") + "\n";
     let reads_the_same = |output: &[String]| {
         let text = output.join("\n") + "\n";
-        text == original || verify::compare(&original, &text, None, options.containers).is_ok()
+        text == original
+            || !outgrows(text.len(), original.len())
+                && verify::compare(&original, &text, None, options.containers).is_ok()
     };
     let nested = Layout::nested(&items);
     let kept = Layout::kept(&items);
@@ -559,15 +660,7 @@ pub(crate) fn format(lines: &[&str], width: LineWidth, options: Options) -> Vec<
             }
         }
     }
-    if moves_a_tag(&kept) {
-        return lines.iter().map(|line| (*line).to_owned()).collect();
-    }
-    let variant = Variant {
-        layout: &kept,
-        drop_blanks: &loose,
-        bullet: None,
-    };
-    write(&items, variant, width, options, &mut quotes)
+    as_written()
 }
 
 /// Return the lines of `items` written as `variant`, their prose filled to `width`, the quotes they
@@ -598,7 +691,7 @@ fn write(
         let rest = " ".repeat(indent + marker.len() + 1);
         if item.text.is_empty() {
             output.push(first.trim_end().to_owned());
-        } else if item.lone && is_verbatim_paragraph(&item.text) {
+        } else if item.opening == Opening::Lone && is_verbatim_paragraph(&item.text) {
             output.push(first.trim_end().to_owned());
             output.extend(item.text.iter().map(|line| (*line).to_owned()));
         } else if is_verbatim_paragraph(&item.text) {
@@ -753,7 +846,7 @@ fn parse<'a>(lines: &[&'a str]) -> Vec<Item<'a>> {
                 parent,
                 open: true,
                 lazy_end: false,
-                lone: is_blank(text),
+                opening: Opening::of(text, captures[3].len()),
                 marker: captures[2].to_owned(),
                 text: if is_blank(text) {
                     Vec::new()

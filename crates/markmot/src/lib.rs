@@ -4,7 +4,8 @@
 //! render the same before and after to CommonMark, GitHub and GitLab, its lists and nested blocks
 //! where Python-Markdown, which MkDocs renders with, reads them too. Any other page is a
 //! [`Refusal`]. The library reads no file: the [`Flavor`] of a page comes from the text of its
-//! `mkdocs.yml`, a [`SiteConfig`] when that file inherits from another.
+//! `mkdocs.yml`, a [`SiteConfig`] when that file inherits from another, or is built from
+//! [`Flavor::plain`].
 //!
 //! ```
 //! use markmot::{Flavor, Settings, format};
@@ -13,8 +14,14 @@
 //! let formatted = format(text, &Settings::default(), &Flavor::default()).unwrap();
 //! assert_eq!(formatted, "* one\n* two\n    * nested\n");
 //! ```
+//!
+//! The feature `cli`, on by default, adds the command `markmot` and what it depends on, which reads
+//! and writes files (`cli::run`). A program that calls the library alone turns it off with
+//! `default-features = false`.
 
 mod blocks;
+#[cfg(feature = "cli")]
+pub mod cli;
 mod flavor;
 mod html;
 mod jinja;
@@ -29,14 +36,19 @@ mod yaml;
 
 use std::panic::{self, AssertUnwindSafe};
 
-pub use flavor::{Flavor, SiteConfig, SiteError};
-pub use jinja::{Rejected, UnreadJinja};
+pub use flavor::{Extension, Flavor, SiteConfig, SiteError};
+pub use jinja::{Delimiters, Rejected, UnreadJinja};
 pub use refusal::Refusal;
 pub use settings::{Bullet, HeadingGap, LineWidth, SettingError, Settings};
 pub use verify::{Difference, Renderer};
 
 /// The passes past the first one a page takes at most to come out as a formatted page does.
 const MORE_PASSES: usize = 3;
+
+/// The times a text grows by at most once formatted, `GROWTH_ALLOWANCE` bytes aside.
+const MAX_GROWTH: usize = 10;
+/// The bytes a text grows by whatever its length, which the layout of a short one needs.
+const GROWTH_ALLOWANCE: usize = 64 << 10;
 
 /// The mark some editors open a file on.
 const BYTE_ORDER_MARK: char = '\u{feff}';
@@ -47,9 +59,9 @@ const BYTE_ORDER_MARK: char = '\u{feff}';
 /// # Errors
 ///
 /// A page whose Jinja cannot be read, one whose render would change, one holding a carriage return
-/// alone or admonitions nested too deep, and one a panic stops, in the formatter or in a parser it
-/// calls: the caller then keeps its text. A program built with `panic = "abort"` ends on that panic
-/// instead.
+/// alone or admonitions nested too deep, one that would be over ten times as long and 64 kB more,
+/// and one a panic stops, in the formatter or in a parser it calls: the caller then keeps its text.
+/// A program built with `panic = "abort"` ends on that panic instead.
 pub fn format(text: &str, settings: &Settings, flavor: &Flavor) -> Result<String, Refusal> {
     panic::catch_unwind(AssertUnwindSafe(|| format_checked(text, settings, flavor)))
         .unwrap_or_else(|payload| Err(Refusal::from_panic(payload.as_ref())))
@@ -78,11 +90,18 @@ fn format_checked(text: &str, settings: &Settings, flavor: &Flavor) -> Result<St
             line: body[..offset].matches('\n').count() + 1,
         });
     }
-    let mut formatted = blocks::format_page(&body, settings, flavor).map_err(Refusal::Jinja)?;
+    let pass = |text: &str| {
+        let formatted = blocks::format_page(text, settings, flavor).map_err(Refusal::Jinja)?;
+        if outgrows(formatted.len(), body.len()) {
+            return Err(Refusal::Length);
+        }
+        Ok(formatted)
+    };
+    let mut formatted = pass(&body)?;
     // A line the first pass moved may read as another block, which the next pass writes in turn: a
     // page formatted again stays as it is.
     for _ in 0..MORE_PASSES {
-        let again = blocks::format_page(&formatted, settings, flavor).map_err(Refusal::Jinja)?;
+        let again = pass(&formatted)?;
         if again == formatted {
             break;
         }
@@ -97,8 +116,16 @@ fn format_checked(text: &str, settings: &Settings, flavor: &Flavor) -> Result<St
     Ok(mark.to_owned() + &formatted)
 }
 
+/// Return whether a text of `after` bytes, `before` as typed, is too long to be written or checked:
+/// the memory both take stays within a few times that of the text typed.
+pub(crate) fn outgrows(after: usize, before: usize) -> bool {
+    after > before.saturating_mul(MAX_GROWTH) + GROWTH_ALLOWANCE
+}
+
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+
     use super::*;
 
     /// Return `text` formatted with the defaults.
@@ -150,21 +177,46 @@ mod tests {
 
     #[test]
     fn a_page_formatted_again_stays_as_it_is() {
-        let once = formatted("-\t&amp;</div>\n");
-        assert_eq!(once, "* &amp;</div>\n");
+        let once = formatted("- !!! note\n - ---\t\n");
+        assert_eq!(once, "* !!! note\n- ---\n");
         assert_eq!(formatted(&once), once);
     }
 
     #[test]
     fn a_refusal_names_the_line_the_renderer_and_the_node() {
         let refusal = format(
-            "# A\n\n* b\n\n\t* c\n",
+            "# A\n\n * b\n  ***\n",
             &Settings::default(),
             &Flavor::default(),
         )
         .unwrap_err();
         assert_eq!(refusal.line(), Some(3), "{refusal}");
-        assert!(refusal.to_string().contains("CommonMark: `"), "{refusal}");
+        assert_eq!(refusal.to_string(), "formatting would change its render");
+        let cause = refusal.source().unwrap().to_string();
+        assert!(cause.starts_with("CommonMark: `"), "{cause}");
+    }
+
+    /// Return thirty-one admonitions, one in the other, over `words` words on a line.
+    fn deep_prose(words: usize) -> String {
+        let titles = (0..31).map(|level| format!("{}!!! note\n\n", "    ".repeat(level)));
+        let prose = format!("{}{}\n", "    ".repeat(31), "a ".repeat(words).trim_end());
+        titles.collect::<String>() + &prose
+    }
+
+    /// Filled, each word would take a line of its own behind its indentation.
+    #[test]
+    fn prose_with_no_room_left_stays_as_typed() {
+        let text = deep_prose(10_000);
+        assert_eq!(formatted(&text), text);
+        let html = text.replace(" a a", "<br>a a");
+        assert!(formatted(&html).len() < 2 * html.len());
+    }
+
+    #[test]
+    fn a_text_grown_past_the_bound_is_refused() {
+        assert!(!outgrows(MAX_GROWTH * 1_000 + GROWTH_ALLOWANCE, 1_000));
+        assert!(outgrows(MAX_GROWTH * 1_000 + GROWTH_ALLOWANCE + 1, 1_000));
+        assert!(Refusal::Length.source().is_none() && Refusal::Length.line().is_none());
     }
 
     #[test]

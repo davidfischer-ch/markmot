@@ -12,10 +12,9 @@ use std::ops::Range;
 use minijinja::machinery::{Token, tokenize};
 use minijinja::syntax::SyntaxConfig;
 use regex::Regex;
-use yaml_rust2::Yaml;
 
-use crate::flavor::SiteError;
-use crate::yaml;
+use crate::flavor::{SiteError, value, value_of};
+use crate::yaml::{self, Node};
 
 /// The first character of a tag's stand-in, the others being `PAD`: private-use characters, which
 /// no Markdown syntax reads and no line breaks at.
@@ -29,37 +28,54 @@ pub(crate) const CONTINUED: char = '\u{E003}';
 /// The stand-in characters, which a page must not hold before it is masked.
 const RESERVED: [char; 4] = [WORD, PAD, KEPT, CONTINUED];
 
-/// The mkdocs-macros keys naming the block delimiters, with their defaults.
-const BLOCK: [(&str, &str); 2] = [
-    ("j2_block_start_string", "{%"),
-    ("j2_block_end_string", "%}"),
-];
-/// The mkdocs-macros keys naming the variable delimiters, with their defaults.
-const VARIABLE: [(&str, &str); 2] = [
-    ("j2_variable_start_string", "{{"),
-    ("j2_variable_end_string", "}}"),
-];
-/// The mkdocs-macros keys naming the comment delimiters, with their defaults.
-const COMMENT: [(&str, &str); 2] = [
-    ("j2_comment_start_string", "{#"),
-    ("j2_comment_end_string", "#}"),
-];
+/// The mkdocs-macros keys naming the block delimiters.
+const BLOCK: [&str; 2] = ["j2_block_start_string", "j2_block_end_string"];
+/// The mkdocs-macros keys naming the variable delimiters.
+const VARIABLE: [&str; 2] = ["j2_variable_start_string", "j2_variable_end_string"];
+/// The mkdocs-macros keys naming the comment delimiters.
+const COMMENT: [&str; 2] = ["j2_comment_start_string", "j2_comment_end_string"];
 
 /// The mkdocs-macros key setting whether a page that says nothing is rendered.
 const RENDER_BY_DEFAULT: &str = "render_by_default";
+/// The mkdocs-macros key listing the pages rendered whatever they set.
+const FORCE_RENDER_PATHS: &str = "force_render_paths";
 
-/// The tags the lexer rejects past which the rest of a page is read as text: each one starts the
-/// lexer again.
+/// The tags the lexer rejects at most on a page that reads them as text: each one starts the lexer
+/// again.
 const MAX_UNREAD: usize = 100;
 
 /// What becomes of a page holding a tag the Jinja lexer rejects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UnreadJinja {
-    /// The delimiter opening that tag is text, and the lexer goes on after it.
+    /// The delimiter opening that tag is text, and the lexer goes on after it. A page holding over
+    /// 100 such tags is a [`Refusal`](crate::Refusal).
     Text,
     /// The page is a [`Refusal`](crate::Refusal).
     #[default]
     Refuse,
+}
+
+/// The delimiters of Jinja, what opens and what closes each kind of tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Delimiters<'a> {
+    /// Those of a block, `{% … %}`.
+    pub block: [&'a str; 2],
+    /// Those of a variable, `{{ … }}`.
+    pub variable: [&'a str; 2],
+    /// Those of a comment, `{# … #}`.
+    pub comment: [&'a str; 2],
+}
+
+impl Default for Delimiters<'_> {
+    fn default() -> Self {
+        Self {
+            block: ["{%", "%}"],
+            variable: ["{{", "}}"],
+            comment: ["{#", "#}"],
+        }
+    }
 }
 
 /// How mkdocs-macros reads the pages of a project.
@@ -83,38 +99,49 @@ pub(crate) struct Dialect {
 
 impl Default for Dialect {
     fn default() -> Self {
-        let delimiters: Vec<&str> = [BLOCK, VARIABLE, COMMENT]
-            .iter()
-            .flatten()
-            .map(|(_, default)| *default)
-            .collect();
-        Self::new(&delimiters).expect("the default delimiters build a syntax")
+        Self::new(Delimiters::default()).expect("the default delimiters build a syntax")
     }
 }
 
 impl Dialect {
-    /// Return the dialect of six delimiters, in `BLOCK`, `VARIABLE`, `COMMENT` order.
-    fn new(delimiters: &[&str]) -> Result<Self, SiteError> {
-        let owned = |index: usize| delimiters[index].to_owned();
+    /// Return the dialect of `delimiters`, any page of which is rendered but one that sets
+    /// otherwise.
+    pub(crate) fn new(delimiters: Delimiters) -> Result<Self, SiteError> {
+        let Delimiters {
+            block,
+            variable,
+            comment,
+        } = delimiters;
+        if [block, variable, comment]
+            .iter()
+            .flatten()
+            .any(|delimiter| delimiter.is_empty())
+        {
+            return Err(SiteError::Delimiters);
+        }
+        let [block, variable, comment] =
+            [block, variable, comment].map(|pair| pair.map(str::to_owned));
         let syntax = SyntaxConfig::builder()
-            .block_delimiters(owned(0), owned(1))
-            .variable_delimiters(owned(2), owned(3))
-            .comment_delimiters(owned(4), owned(5))
+            .block_delimiters(block[0].clone(), block[1].clone())
+            .variable_delimiters(variable[0].clone(), variable[1].clone())
+            .comment_delimiters(comment[0].clone(), comment[1].clone())
             .build()
             .map_err(|_| SiteError::Delimiters)?;
         let raw = Regex::new(&format!(
             r"{}[-+]?\s*raw\s*[-+]?{}$",
-            regex::escape(delimiters[0]),
-            regex::escape(delimiters[1])
+            regex::escape(&block[0]),
+            regex::escape(&block[1])
         ))
         .expect("an escaped delimiter builds a pattern");
-        let mut openings = vec![owned(0), owned(2), owned(4)];
+        let [opening, _] = block;
+        let [variable_opening, _] = variable;
+        let mut openings = vec![opening, variable_opening, comment[0].clone()];
         openings.sort_by_key(|opening| std::cmp::Reverse(opening.len()));
         Ok(Self {
             syntax,
             raw,
             openings,
-            comment: [owned(4), owned(5)],
+            comment,
             unread: UnreadJinja::default(),
             render_by_default: true,
             forces_render: false,
@@ -122,44 +149,53 @@ impl Dialect {
     }
 
     /// Return the dialect `config`, the settings of the `macros` plugin, sets, null for the
-    /// defaults. A delimiter left empty is the default one.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "yaml-rust2's `Yaml`, read for the shapes mkdocs-macros takes"
-    )]
-    pub(crate) fn from_config(config: &Yaml) -> Result<Self, SiteError> {
-        if !matches!(config, Yaml::Hash(_) | Yaml::Null) {
+    /// defaults. A delimiter left empty is the default one. Which pages are rendered is not known
+    /// where an environment variable sets it: every page is then read as rendered.
+    pub(crate) fn from_config(config: &Node) -> Result<Self, SiteError> {
+        let config = value(config, "macros")?;
+        if !matches!(config, Node::Mapping(_) | Node::Null) {
             return Err(SiteError::Shape {
                 key: "macros",
                 takes: "keys and their values",
             });
         }
-        let text = |key: &'static str| match &config[key] {
-            Yaml::String(text) => Ok(text.as_str()),
-            Yaml::Null | Yaml::BadValue => Ok(""),
-            _ => Err(SiteError::Shape { key, takes: "text" }),
+        let text = |key: &'static str| {
+            let found = value_of(config, key)?;
+            if *found == Node::Null {
+                return Ok("");
+            }
+            found
+                .as_text()
+                .ok_or(SiteError::Shape { key, takes: "text" })
         };
-        let mut delimiters = [""; 6];
-        for (index, (key, default)) in BLOCK.iter().chain(&VARIABLE).chain(&COMMENT).enumerate() {
-            let delimiter = text(key)?;
-            delimiters[index] = if delimiter.is_empty() {
-                default
-            } else {
-                delimiter
-            };
+        let mut delimiters = Delimiters::default();
+        for (pair, keys) in [
+            (&mut delimiters.block, BLOCK),
+            (&mut delimiters.variable, VARIABLE),
+            (&mut delimiters.comment, COMMENT),
+        ] {
+            for (delimiter, key) in pair.iter_mut().zip(keys) {
+                let set = text(key)?;
+                if !set.is_empty() {
+                    *delimiter = set;
+                }
+            }
         }
-        let mut dialect = Self::new(&delimiters)?;
-        dialect.render_by_default = match &config[RENDER_BY_DEFAULT] {
-            Yaml::Boolean(render) => *render,
-            Yaml::Null | Yaml::BadValue => true,
-            _ => {
+        let mut dialect = Self::new(delimiters)?;
+        dialect.render_by_default = match config.get(RENDER_BY_DEFAULT) {
+            None | Some(Node::Null | Node::Variable { .. }) => true,
+            Some(Node::Boolean(render)) => *render,
+            Some(Node::Number(_) | Node::Text(_) | Node::Sequence(_) | Node::Mapping(_)) => {
                 return Err(SiteError::Shape {
                     key: RENDER_BY_DEFAULT,
                     takes: "true or false",
                 });
             }
         };
-        dialect.forces_render = !text("force_render_paths")?.trim().is_empty();
+        dialect.forces_render = match text(FORCE_RENDER_PATHS) {
+            Err(SiteError::Variable { .. }) => true,
+            paths => !paths?.trim().is_empty(),
+        };
         Ok(dialect)
     }
 
@@ -170,7 +206,7 @@ impl Dialect {
         self.forces_render
             || front_matter
                 .and_then(|yaml| yaml::load(yaml).ok())
-                .and_then(|document| document["render_macros"].as_bool())
+                .and_then(|document| document.get("render_macros")?.as_boolean())
                 .unwrap_or(self.render_by_default)
     }
 
@@ -199,21 +235,19 @@ impl Dialect {
     }
 }
 
-/// Why a page's Jinja was not read.
+/// Why a page's Jinja was not read. Its message leaves out the line.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Rejected {
     /// The line of the page the error names, if it names one.
     pub line: Option<usize>,
-    /// The lexer's message.
+    /// What was found there.
     pub message: String,
 }
 
 impl fmt::Display for Rejected {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.line {
-            Some(line) => write!(formatter, "{line}: {}", self.message),
-            None => formatter.write_str(&self.message),
-        }
+        formatter.write_str(&self.message)
     }
 }
 
@@ -496,11 +530,12 @@ fn front_matter(text: &str) -> (Option<&str>, usize) {
 }
 
 /// Return the byte range of each run of Jinja in `body`, whitespace around it left out. A tag the
-/// lexer rejects is an error, or text where `dialect` reads it as such.
+/// lexer rejects is an error, or text where `dialect` reads it as such, up to `MAX_UNREAD` of them.
 fn regions(body: &str, dialect: &Dialect) -> Result<Vec<Range<usize>>, Rejected> {
     let mut regions = Vec::new();
     let mut start = 0;
-    for _ in 0..MAX_UNREAD {
+    let mut unread = 0;
+    loop {
         let run = lex(&body[start..], dialect);
         regions.extend(
             run.regions
@@ -508,14 +543,21 @@ fn regions(body: &str, dialect: &Dialect) -> Result<Vec<Range<usize>>, Rejected>
                 .map(|region| region.start + start..region.end + start),
         );
         let Some((past, rejected)) = run.rejected else {
-            break;
+            return Ok(regions);
         };
         if dialect.unread == UnreadJinja::Refuse {
             return Err(rejected);
         }
+        unread += 1;
+        if unread > MAX_UNREAD {
+            let above = body[..start].matches('\n').count();
+            return Err(Rejected {
+                line: rejected.line.map(|line| line + above),
+                message: format!("over {MAX_UNREAD} tags that are no Jinja"),
+            });
+        }
         start += past;
     }
-    Ok(regions)
 }
 
 /// What the lexer reads in a text, up to its end or to the first tag it rejects.
@@ -653,7 +695,21 @@ mod tests {
         assert_eq!(read("{# a #}{#b} {{c}}"), ["{# a #}", "{{c}}"]);
         assert_eq!(read("a {#- b -#} {{ c("), ["{#- b -#}"]);
         assert_eq!(read("é {{é {% raw %} {{ a }}"), ["{{ a }}"]);
-        assert_eq!(read(&"{{ ".repeat(MAX_UNREAD + 1)), Vec::<String>::new());
+    }
+
+    /// A tag past the limit is never formatted as text: the page is refused, the tag's line named.
+    #[test]
+    fn a_page_holding_too_many_rejected_tags_is_refused() {
+        let dialect = Dialect {
+            unread: UnreadJinja::Text,
+            ..Dialect::default()
+        };
+        let page = |count: usize| "a {{ ?\n".repeat(count) + "{{ b }}\n";
+        assert_eq!(tags(&page(MAX_UNREAD), &dialect), ["{{ b }}"]);
+        let text = format!("---\nc: d\n---\n{}", page(MAX_UNREAD + 1));
+        let rejected = mask(&text, Some(&dialect)).unwrap_err();
+        assert_eq!(rejected.line, Some(MAX_UNREAD + 4));
+        assert!(rejected.to_string().starts_with("over 100 tags"));
     }
 
     #[test]

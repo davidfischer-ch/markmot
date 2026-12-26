@@ -9,6 +9,8 @@ use crate::jinja::Rejected;
 use crate::verify::Difference;
 
 /// Why a page is left as it is.
+///
+/// Its message is its own alone: that of the [`source`](Error::source) says what was found.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Refusal {
@@ -27,6 +29,8 @@ pub enum Refusal {
         /// The line of the first one past them, counted from 1.
         line: usize,
     },
+    /// Its text would be over ten times as long once formatted.
+    Length,
     /// A panic stopped the formatter or a parser it calls, with this message.
     Panic(String),
 }
@@ -34,12 +38,7 @@ pub enum Refusal {
 impl Refusal {
     /// Return the refusal of a page whose formatting ended on a panic of `payload`.
     pub(crate) fn from_panic(payload: &(dyn Any + Send)) -> Self {
-        let message = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
-            .unwrap_or("no message");
-        Self::Panic(message.to_owned())
+        Self::Panic(panic_message(payload))
     }
 
     /// Return the line of the page the refusal names, counted from 1, if it names one.
@@ -49,27 +48,35 @@ impl Refusal {
             Self::Jinja(rejected) => rejected.line,
             Self::Render(difference) => Some(difference.line),
             Self::CarriageReturn { line } | Self::Nesting { line } => Some(*line),
-            Self::Panic(_) => None,
+            Self::Length | Self::Panic(_) => None,
         }
     }
 }
 
+/// Return the message of a panic of `payload`.
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("no message")
+        .to_owned()
+}
+
 impl fmt::Display for Refusal {
-    /// Write the reason, without the line.
+    /// Write the reason, without the line nor what the source holds.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Jinja(rejected) => write!(formatter, "Jinja: {}", rejected.message),
-            Self::Render(difference) => {
-                write!(
-                    formatter,
-                    "formatting would change its render ({difference})"
-                )
-            }
+            Self::Jinja(_) => formatter.write_str("its Jinja cannot be read"),
+            Self::Render(_) => formatter.write_str("formatting would change its render"),
             Self::CarriageReturn { .. } => {
                 formatter.write_str("a carriage return without a line feed ends a line")
             }
             Self::Nesting { .. } => {
                 write!(formatter, "admonitions nested past {MAX_NESTING} levels")
+            }
+            Self::Length => {
+                formatter.write_str("formatting would make its text over ten times as long")
             }
             Self::Panic(message) => {
                 write!(formatter, "the formatter stopped on a panic: {message}")
@@ -83,7 +90,9 @@ impl Error for Refusal {
         match self {
             Self::Jinja(rejected) => Some(rejected),
             Self::Render(difference) => Some(difference),
-            Self::CarriageReturn { .. } | Self::Nesting { .. } | Self::Panic(_) => None,
+            Self::CarriageReturn { .. } | Self::Nesting { .. } | Self::Length | Self::Panic(_) => {
+                None
+            }
         }
     }
 }

@@ -14,7 +14,7 @@ const UNFORMATTED: &str = "a   b\n";
 /// The same page formatted.
 const FORMATTED: &str = "a b\n";
 /// A page whose render would change: a tab nests the second list for CommonMark alone.
-const REFUSED: &str = "# A\n\n* b\n\n\t* c\n";
+const REFUSED: &str = "# A\n\n * b\n  ***\n";
 
 /// Return an empty folder for the test `name`, the root of a repository.
 fn folder(name: &str) -> PathBuf {
@@ -140,7 +140,7 @@ fn a_refused_standard_input_leaves_the_standard_output_empty() {
     assert_eq!(stdout(&output), "");
     let message = stderr(&output);
     assert!(
-        message.starts_with("markmot: <stdin>:3: formatting would change its render (CommonMark: "),
+        message.starts_with("markmot: <stdin>:3: formatting would change its render: CommonMark: "),
         "{message}"
     );
 }
@@ -159,7 +159,7 @@ fn a_page_whose_render_would_change_is_left_as_written() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "");
     let expected = format!(
-        "markmot: {}:3: formatting would change its render (CommonMark: ",
+        "markmot: {}:3: formatting would change its render: CommonMark: ",
         page.display()
     );
     assert!(
@@ -202,7 +202,7 @@ fn a_page_whose_jinja_never_closes_is_left_as_written_its_line_named() {
     let output = fmt(&[], &page);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(read(&page), text);
-    let expected = "page.md:4: Jinja: a tag never closed; left as written\n";
+    let expected = "page.md:4: its Jinja cannot be read: a tag never closed; left as written\n";
     assert!(stderr(&output).contains(expected), "{}", stderr(&output));
     fs::remove_file(root.join("mkdocs.yml")).unwrap();
     assert_eq!(fmt(&[], &page).status.code(), Some(0));
@@ -234,7 +234,7 @@ fn alias_bomb() -> String {
 #[test]
 fn a_wrong_mkdocs_yml_leaves_its_pages_and_the_others_are_formatted() {
     let cases = [
-        (alias_bomb(), "mkdocs.yml:5: YAML aliases"),
+        (alias_bomb(), "mkdocs.yml:5: YAML over 100000 nodes"),
         ("plugins: [macros\nsite: a\n".to_owned(), "mkdocs.yml:"),
         ("plugins: macros\n".to_owned(), "mkdocs.yml: plugins takes"),
         (
@@ -246,6 +246,10 @@ fn a_wrong_mkdocs_yml_leaves_its_pages_and_the_others_are_formatted() {
             "mkdocs.yml: markdown_extensions takes",
         ),
         ("- plugins\n".to_owned(), "mkdocs.yml: "),
+        (
+            "plugins: [!ENV PLUGIN]\n".to_owned(),
+            "mkdocs.yml: plugins: the environment variable PLUGIN has no default",
+        ),
     ];
     for (index, (config, expected)) in cases.into_iter().enumerate() {
         let root = folder(&format!("wrong-site-{index}"));
@@ -376,6 +380,38 @@ fn every_page_of_a_site_that_forces_its_macros_has_its_jinja_read() {
     assert!(macro_is_read(&page), "{}", read(&page));
 }
 
+/// MkDocs joins the path to the folder of the link, the one of the file it is given.
+#[cfg(unix)]
+#[test]
+fn a_linked_mkdocs_yml_inherits_from_the_folder_of_the_link() {
+    use std::os::unix::fs::symlink;
+
+    let root = folder("inherit-link");
+    file(&root, "shared/mkdocs.yml", "INHERIT: base.yml\n");
+    file(&root, "shared/base.yml", "plugins: []\n");
+    file(&root, "site/base.yml", "plugins: [macros]\n");
+    symlink("../shared/mkdocs.yml", root.join("site/mkdocs.yml")).unwrap();
+    let page = page_with_a_macro(&root, "site/page.md");
+    let output = fmt(&[], &page);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(macro_is_read(&page), "{}", read(&page));
+}
+
+/// A tag past the limit would be broken as text.
+#[test]
+fn a_page_holding_too_many_tags_that_are_no_jinja_is_left_as_written() {
+    let text = format!("{}\n\na   b {{{{ c(\n  1) }}}}\n", "{{ ".repeat(101));
+    let page = file(&folder("many-tags"), "page.md", &text);
+    let output = fmt(&[], &page);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        stderr(&output).contains("over 100 tags"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(read(&page), text);
+}
+
 /// Settings linked outside the repository, to a file that is gone or to a folder: none is read, and
 /// no message holds a line of one.
 #[cfg(unix)]
@@ -480,6 +516,28 @@ fn the_search_for_settings_without_a_repository_ends_at_the_current_or_the_named
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(texts, ["* a\n", "* a\n", "* a\n"]);
     assert_eq!((above, found.as_str()), (Some(0), "- a\n"));
+}
+
+/// How a site reads its pages is no choice of the project the page is in: MkDocs reads that file
+/// wherever it is, and the ones it inherits from.
+#[test]
+fn a_mkdocs_yml_above_the_page_counts_without_a_repository() {
+    let root = std::env::temp_dir().join(format!("markmot-site-{}", std::process::id()));
+    file(&root, "base.yml", "plugins: [macros]\n");
+    file(&root, "above/mkdocs.yml", "INHERIT: ../base.yml\n");
+    file(&root, "secret/mkdocs.yml", "INHERIT: ../.env\n");
+    file(&root, ".env", "TOKEN=hunter2: b: c\n");
+    let page = page_with_a_macro(&root, "above/site/docs/page.md");
+    let output = fmt(&[], page.parent().unwrap());
+    let secret = page_with_a_macro(&root, "secret/page.md");
+    let wrong = fmt(&[], &secret);
+    let read_in = macro_is_read(&page);
+    let text = read(&page);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(read_in, "{text}");
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(!stderr(&wrong).contains("hunter2"), "{}", stderr(&wrong));
 }
 
 #[test]
@@ -612,6 +670,17 @@ fn a_folder_gives_its_pages_but_those_of_tools() {
     }
     assert_eq!(fmt(&[], &root.join(".github")).status.code(), Some(0));
     assert_eq!(read(&root.join(".github/page.md")), FORMATTED);
+}
+
+/// A hook such as pre-commit's names the pages one by one.
+#[test]
+fn a_page_of_a_folder_not_entered_is_formatted_when_it_is_named() {
+    let root = folder("named-one-by-one");
+    let page = file(&root, ".github/pull_request_template.md", UNFORMATTED);
+    assert_eq!(fmt(&[], &root).status.code(), Some(0));
+    assert_eq!(read(&page), UNFORMATTED);
+    assert_eq!(fmt(&[], &page).status.code(), Some(0));
+    assert_eq!(read(&page), FORMATTED);
 }
 
 #[test]

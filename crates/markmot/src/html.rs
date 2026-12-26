@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::blocks::{BLOCK_TAGS, html_block_end, is_blank, leading_spaces};
+use crate::blocks::{BLOCK_TAGS, html_block_end, indentation, is_blank, leading_spaces};
 use crate::settings::LineWidth;
 use crate::spaces::Place;
 use crate::wrap;
@@ -74,11 +74,13 @@ pub(crate) fn format(
     }
     // CommonMark ends a raw HTML block at a blank line and reads Markdown past it: a block spanning
     // one, with a line past it whose breaks matter there (a table row, a heading, a list item, a
-    // quote, a fence), is kept as written from that blank line on.
+    // quote, a fence, a link definition, indented code, a hard line break), is kept as written from
+    // that blank line on.
     let past_blank = rest.iter().skip_while(|line| !is_blank(line)).any(|line| {
         let trimmed = line.trim_start();
-        trimmed.starts_with(['|', '#', '>', '*', '-', '+', '`', '~'])
+        trimmed.starts_with(['|', '#', '>', '*', '-', '+', '`', '~', '['])
             || trimmed.starts_with(|character: char| character.is_ascii_digit())
+            || (!is_blank(line) && (indentation(line) >= 4 || line.ends_with("  ")))
     });
     if past_blank {
         let blank = rest
@@ -123,19 +125,23 @@ fn markdown_element_end(lines: &[&str]) -> Option<usize> {
 
 /// Return `lines` of raw HTML with their line structure kept: each line as written, but a line of
 /// text past `width`, where `Place::holds_lines` lets a line break in, broken at its spaces behind
-/// its own indentation.
+/// its own indentation when that leaves room (`LineWidth::filled`).
 fn keep_lines(lines: &[&str], width: LineWidth) -> Vec<String> {
-    let width = width.columns().unwrap_or(usize::MAX);
     let mut output = Vec::new();
     let mut place = Place::default();
     for &line in lines {
         let held = place.holds_lines();
         place.read(line);
-        if held || TAG.is_match(line) || line.trim_end().chars().count() <= width {
+        let indent = leading_spaces(line);
+        let Some(width) = width
+            .filled(indent)
+            .filter(|&width| line.trim_end().chars().count() > width)
+            .filter(|_| !held && !TAG.is_match(line))
+        else {
             output.push(line.to_owned());
             continue;
-        }
-        let indent = " ".repeat(leading_spaces(line));
+        };
+        let indent = " ".repeat(indent);
         let words = line
             .split(wrap::is_break_space)
             .filter(|word| !word.is_empty())

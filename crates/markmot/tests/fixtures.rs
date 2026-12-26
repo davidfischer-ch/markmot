@@ -6,6 +6,7 @@
 
 #![expect(clippy::unwrap_used, reason = "a failed step of a test is a panic")]
 
+use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -39,30 +40,16 @@ fn variants() -> Vec<(String, Settings)> {
         .into_iter()
         .map(|columns| {
             let line_width = LineWidth::new(columns).unwrap();
-            let settings = Settings {
-                line_width,
-                ..defaults
-            };
+            let settings = defaults.with_line_width(line_width);
             (format!("width-{columns}"), settings)
         })
         .collect();
-    let typed = Settings {
-        line_width: LineWidth::OFF,
-        ..defaults
-    };
-    let dash = Settings {
-        bullet: Bullet::Dash,
-        ..defaults
-    };
-    let one = Settings {
-        blank_lines_before_heading: HeadingGap::One,
-        ..defaults
-    };
-    let none_default = Settings {
-        line_width: LineWidth::OFF,
-        bullet: Bullet::Dash,
-        blank_lines_before_heading: HeadingGap::One,
-    };
+    let typed = defaults.with_line_width(LineWidth::OFF);
+    let dash = defaults.with_bullet(Bullet::Dash);
+    let one = defaults.with_blank_lines_before_heading(HeadingGap::One);
+    let none_default = typed
+        .with_bullet(Bullet::Dash)
+        .with_blank_lines_before_heading(HeadingGap::One);
     variants.extend([
         ("width-false".to_owned(), typed),
         ("bullet-dash".to_owned(), dash),
@@ -96,7 +83,7 @@ fn formatted(text: &str, settings: &Settings, flavor: &Flavor) -> Result<String,
     match format(text, settings, flavor) {
         Ok(formatted) => Ok(formatted),
         Err(Refusal::Jinja(_)) => Ok(text.to_owned()),
-        Err(refusal) => Err(format!("line {:?}: {refusal}", refusal.line()).into()),
+        Err(refusal) => Err(described(&refusal).into()),
     }
 }
 
@@ -123,8 +110,13 @@ fn renders_the_same_and_is_stable(case: &Path, settings: &Settings) -> Result<()
 
 /// Check that two texts render the same.
 fn same_render(before: &str, after: &str, flavor: &Flavor) -> Result<(), Failed> {
-    compare(before, after, flavor)
-        .map_err(|found| format!("line {:?}: {found}", found.line()).into())
+    compare(before, after, flavor).map_err(|found| described(&found).into())
+}
+
+/// Return the line and the message of `refusal`, its cause included.
+fn described(refusal: &Refusal) -> String {
+    let cause = refusal.source().map(ToString::to_string);
+    format!("line {:?}: {refusal}: {cause:?}", refusal.line())
 }
 
 /// Check that two texts are the same, their unified diff the failure.

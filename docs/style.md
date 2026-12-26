@@ -5,6 +5,8 @@ those of the defaults.
 
 A page is cut into blocks line by line. A block of a kind listed here is rewritten.
 Any other block is kept byte for byte, and only the blank lines around it change.
+So is a block of these kinds that the renderers read otherwise than one another: it alone, the rest
+of the page being formatted.
 
 | Block           | What is written                                                        |
 |-----------------|------------------------------------------------------------------------|
@@ -85,6 +87,8 @@ Any other block is kept byte for byte, and only the blank lines around it change
     * in a `<pre>`, `<textarea>`, `<script>` or `<style>`, up to its end tag;
     * in the quoted value of an attribute that spans lines;
     * in math whose `%`, unless escaped, opens a TeX comment that the end of its line ends.
+* **Behind a deep indentation**, which leaves less than 20 characters of the width, the lines stay
+  as typed.
 * **A line breaks at a space or a tab** and nowhere else: an ideographic space (U+3000) or an em
   space is part of its word.
 
@@ -96,6 +100,7 @@ Any other block is kept byte for byte, and only the blank lines around it change
   mkdocstrings documents, with its indented options.
 * **A block opening on `///`**, as `pymdownx.blocks` reads one, up to the `///` that closes it.
 * **A definition list**: its terms and each line of its `: ` descriptions.
+* **Code indented by a tab**, as by four spaces, and any other block a tab indents that far.
 * **A list that holds a line opening on `:::` or `///`**, or an element that keeps its spaces and
   closes in another block.
 
@@ -118,8 +123,12 @@ item's text. At four spaces, both nest it.
     * a line of indented code would land where CommonMark reads code and Python-Markdown text.
 * **A marker right under a line of prose** continues that paragraph, as Python-Markdown reads it,
   unless that line ends on `:`. The lines are kept as written either way.
-* **An item whose marker stands alone** on its line keeps its whole list as written: Python-Markdown
-  reads the item as a paragraph.
+* **A list is kept as written, whole**, when an item of it is read in two ways:
+    * its marker stands alone on its line: Python-Markdown reads a paragraph;
+    * it opens on a fence, as in `` * ```js ``: Python-Markdown reads text;
+    * its text opens past four spaces after its marker: CommonMark reads code;
+    * a tab follows its marker, or indents a block nested in it;
+    * a raw HTML block right under its text goes on into the next item, no blank line between them.
 * **A task item** (`* [ ] text`) keeps its marker, its checkbox and its first word on one line.
 * **A line right under a fence** nested in an item opens a block of its own. A fence less than two
   spaces in ends the list.
@@ -136,6 +145,10 @@ item's text. At four spaces, both nest it.
   the separator alone would make it no table to Python-Markdown.
 * A table with a column wider than 200 characters keeps its rows too, whatever `line-width` is.
   Aligned, each of its rows would take the width of that column.
+* A table that would take over four times its length as typed once aligned, and 4 kB more, keeps its
+  rows too: one long cell over many short rows.
+* A table with a row, its last one aside, ending on two spaces is kept as written: a renderer
+  without tables breaks the line there.
 * A table whose header and separator disagree on the outer pipes is kept as written.
   A header that opens a raw HTML block opens no table.
 * A table in a quote or in an element carrying `markdown` counts the prefix of its lines in its
@@ -148,8 +161,10 @@ item's text. At four spaces, both nest it.
 ## Quotes, admonitions and tabs
 
 * **A quote** opens on `>` at the first column, or at the column of the item it is nested in.
-  A lazy line, under a line of the quote and with no `>` of its own, takes one. A quote with no text
-  is kept as written.
+  A lazy line, under a line of the quote and with no `>` of its own, takes one. When that line is
+  out of the quote to CommonMark, under a heading, a fence or an empty `>`, the quote is kept as
+  written. So are a quote with no text, one with a tab right after a `>`, and one with a lazy line
+  past six levels of nesting.
 * **An admonition** opens on `!!!` with a type, or on `???` with a type, a title or both.
   **A content tab** opens on `===` with a title in double quotes. The first line is kept as written.
 * **An extension that is off** leaves its blocks as written: `admonition`, `pymdownx.details` and
@@ -167,7 +182,12 @@ Python-Markdown reads it. An element carrying `markdown`, its tags alone on thei
 content formatted as Markdown where `md_in_html` is on, unless a line of that content is indented or
 opens on a `<`: the element is then kept. In any other, a line of text past the line width is broken
 at its spaces, outside `<pre>`, `<code>`, `<script>`, `<style>`, `<textarea>`, comments and tags
-that span lines.
+that span lines. Past a blank line, where CommonMark reads Markdown again, an element holding more
+than prose (a list, a table, code, a link definition) is kept as written from there on.
+
+CommonMark runs a raw HTML block on to the next blank line. A block that touches a tag alone on its
+line (`<a name="x" />`), or the start or end tag of a block-level element, is kept with it up to
+that blank line.
 
 
 ## Jinja
@@ -183,6 +203,8 @@ with MiniJinja's lexer.
 
 * The delimiters, `render_by_default` and the plugin itself are read from the nearest `mkdocs.yml`.
   A page without a `mkdocs.yml` is read with the default delimiters.
+* An environment variable (`!ENV [NAME, default]`) stands for its default, and is an error without
+  one. When it sets which pages are rendered (`render_by_default`), the Jinja of every page is read.
 * With `force_render_paths` set, the Jinja of every page is read, whether or not the page is one of
   those paths.
 * Braces are text on a page the plugin does not render: no `macros` plugin in its `mkdocs.yml`, or
@@ -190,7 +212,7 @@ with MiniJinja's lexer.
 * A tag the lexer rejects, one never closed for instance, depends on the `mkdocs.yml`:
     * with the macros plugin, the page is left as written, its line named;
     * without a `mkdocs.yml`, the delimiter opening that tag is text, and the tags after it are
-      read. Past 100 of them, the rest of the page is text.
+      read. A page with over 100 of them is left as written.
 * A page holding a character from U+E000 to U+E003 is left as written: they stand for the tags while
   a page is formatted. So is one holding a carriage return that no line feed follows: CommonMark
   ends a line there, and most editors show nothing.
@@ -201,6 +223,9 @@ with MiniJinja's lexer.
 
 A page is written once it is found to render the same before and after. Otherwise it is left as
 written, and the warning names the line, the renderer and the first node that differs.
+
+A page whose text would be over ten times as long once formatted, and 64 kB more, is left as written
+too, before its render is checked: the memory taken stays within bounds.
 
 The text is formatted again until a pass changes nothing, four passes at most: a formatted page
 stays as it is.

@@ -16,14 +16,16 @@ use crate::flavor::{Containers, Flavor};
 use crate::jinja::{self, Rejected};
 use crate::settings::{LineWidth, Settings};
 use crate::spaces::{Inline, Place};
-use crate::{html, list, table, wrap};
+use crate::{html, list, table, verify, wrap};
 
 /// An ATX heading's opening, its `#` marks in the first group.
 static HEADING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(#{1,6})(?: |$)").expect("a valid pattern"));
-/// A list item's opening: its indentation, its marker and the spaces after it, a group each.
-pub(crate) static LIST_ITEM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^( *)([*+-]|[0-9]{1,9}[.)])( +|$)").expect("a valid pattern"));
+/// A list item's opening: its indentation, its marker and the spaces and tabs after it, a group
+/// each.
+pub(crate) static LIST_ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^( *)([*+-]|[0-9]{1,9}[.)])([ \t]+|$)").expect("a valid pattern")
+});
 /// A paragraph line that starts a logical line of its own: a `**Label:**` metadata line.
 static HARD_START: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\*\*[^*]+:\*\*( |$)").expect("a valid pattern"));
@@ -33,6 +35,22 @@ static LINK_DEFINITION: LazyLock<Regex> =
 /// The start of a raw HTML block: a comment, or a tag whose name is in the second group.
 static HTML_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^ {0,3}<(?:(!--)|([A-Za-z][A-Za-z0-9-]*)(?:[\s/>]|$))").expect("a valid pattern")
+});
+/// The tag of a block-level element, its end tag included, which CommonMark reads as raw HTML up to
+/// a blank line, under a line of text too.
+static HTML_TO_BLANK: LazyLock<Regex> = LazyLock::new(|| {
+    let names = "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|\
+                 dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|\
+                 frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|\
+                 noframes|ol|optgroup|option|p|param|search|section|source|summary|table|tbody|td|\
+                 tfoot|th|thead|title|tr|track|ul";
+    Regex::new(&format!(r"(?i)^ {{0,3}}</?(?:{names})(?:[\s>]|/>|$)")).expect("a valid pattern")
+});
+/// A line holding one tag alone, whatever its element, which CommonMark reads as raw HTML up to a
+/// blank line when it opens a block.
+static LONE_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^ {0,3}</?[A-Za-z][A-Za-z0-9-]*(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?/?>\s*$"#)
+        .expect("a valid pattern")
 });
 /// The tags Python-Markdown keeps as a raw block when one opens a line.
 #[rustfmt::skip]
@@ -216,6 +234,10 @@ pub(crate) const MAX_NESTING: usize = 32;
 /// at two columns, which doubles the work at every level.
 const MAX_LISTED: usize = 6;
 
+/// The containers past which a quote with a lazy line is kept as written: the render of such a
+/// quote is checked at each level.
+const MAX_LAZY: usize = 6;
+
 /// Return `text` written as `settings` set, read in `flavor`: its Jinja in its dialect, plain
 /// Markdown when it has none. A page whose Jinja the lexer rejects is an error.
 pub(crate) fn format_page(
@@ -344,11 +366,18 @@ fn render(parsed: &Parsed, width: LineWidth, within: Within, options: Options) -
 
 /// Return the lines of a paragraph filled to `width`, each `**Label:**` line opening a logical line
 /// and each line that is only an attribute list standing as one, which `attr_list` reads on a line
-/// alone. A kept line (`jinja::is_kept`) stands alone, after the prefix its place takes.
+/// alone. A kept line (`jinja::is_kept`) stands alone, after the prefix its place takes. Lines that
+/// `LineWidth::filled` leaves too little room stay as typed under the first.
 pub(crate) fn paragraph(lines: &[&str], first: &str, rest: &str, width: LineWidth) -> Vec<String> {
-    let Some(width) = width.columns() else {
+    let Some(limit) = width.columns() else {
         return keep_line_breaks(lines, first, rest);
     };
+    if width.filled(rest.chars().count()).is_none() {
+        let opening = format!("{first}{}", lines[0].trim_matches(wrap::is_break_space));
+        let others = lines[1..].iter().map(|line| (*line).to_owned());
+        return std::iter::once(opening).chain(others).collect();
+    }
+    let width = limit;
     let mut filled = Vec::new();
     let mut logical: Vec<&str> = Vec::new();
     let mut prefix = first;
@@ -484,14 +513,20 @@ fn parse<'a>(lines: &[&'a str], options: Options, within: Within) -> Parsed<'a> 
             });
         } else if QUOTE_FENCE.is_match(line) || line.trim() == MATH_FENCE {
             index = delimited_end(lines, start);
+            // The quote's own lines are read past its `>>>`.
+            let content = start + usize::from(QUOTE_FENCE.is_match(line));
+            index = (content < index)
+                .then(|| spaced_end(lines, content, index))
+                .flatten()
+                .unwrap_or(index);
             blocks.push(Block::Opaque(lines[start..index].to_vec()));
         } else if let Some(marker) = fence_opener(line) {
             index = fence_end(lines, index, marker);
             // One never closed holds the blank lines it ends on.
             blocks.push(Block::Opaque(lines[start..index].to_vec()));
         } else if let Some(end) = container_end(lines, start, &containers) {
-            index = end;
-            blocks.push(Block::Opaque(trim_trailing_blank(&lines[start..index])));
+            let block = Block::Opaque(trim_trailing_blank(&lines[start..end]));
+            index = push_unless_spaced(&mut blocks, block, lines, start, end);
         } else if let Some(heading) = HEADING.captures(line) {
             let heading = Block::Heading(heading[1].len(), line);
             index = push_unless_spaced(&mut blocks, heading, lines, start, start + 1);
@@ -503,6 +538,11 @@ fn parse<'a>(lines: &[&'a str], options: Options, within: Within) -> Parsed<'a> 
             index += 1;
         } else if LIST_ITEM.is_match(line) && leading_spaces(line) < 4 {
             index = list::end(lines, index);
+            if let Some(end) = end_over_html(lines, index, comments) {
+                index = end;
+                blocks.push(Block::Opaque(lines[start..index].to_vec()));
+                continue;
+            }
             blocks.push(Block::List(lines[start..index].to_vec()));
             // CommonMark reads the lines indented under a block that ends the list in its item
             // still: written at the margin, they would leave it.
@@ -519,29 +559,49 @@ fn parse<'a>(lines: &[&'a str], options: Options, within: Within) -> Parsed<'a> 
             let block = opaque_block(lines, start, index, options, comments);
             index = push_unless_spaced(&mut blocks, block, lines, start, index);
         } else {
-            index += 1;
-            while index < lines.len() && !ends_paragraph(lines[index - 1], lines[index]) {
-                index += 1;
-            }
-            let end = spaced_end(lines, start, index);
-            index = end.unwrap_or(index);
-            let block = lines[start..index].to_vec();
-            // A title line one to three spaces in is text, and opens a container at the margin.
-            let kept = end.is_some()
-                || opens_admonition(line.trim_start())
-                || is_verbatim_paragraph(&block)
-                || (block.len() > 1 && opens_description(lines, index))
-                || is_entry_paragraph(&block, options.settings.line_width);
-            blocks.push(if kept {
-                Block::Opaque(block)
-            } else {
-                Block::Paragraph(block)
-            });
+            let (block, end) = text_block(lines, start, options);
+            index = end;
+            blocks.push(block);
         }
     }
     keep_touching_as_written(&mut blocks, &touches, &starts, lines);
     debug_assert_eq!(blocks.len(), touches.len());
     Parsed { blocks, touches }
+}
+
+/// Return the block of the text opening on `lines[start]`, read with `options`, and the index past
+/// it.
+fn text_block<'a>(lines: &[&'a str], start: usize, options: Options) -> (Block<'a>, usize) {
+    let mut end = start + 1;
+    while end < lines.len()
+        && !ends_paragraph(lines[end - 1], lines[end])
+        && !HTML_TO_BLANK.is_match(lines[end])
+    {
+        end += 1;
+    }
+    // An end tag, or a tag Python-Markdown reads as text, runs the block on to a blank line.
+    let html = lines
+        .get(end)
+        .is_some_and(|line| HTML_TO_BLANK.is_match(line) && html_block_tag(line).is_none());
+    if html {
+        end = run_end(lines, end, |line| !is_blank(line));
+    }
+    let spaced = spaced_end(lines, start, end);
+    let end = spaced.unwrap_or(end);
+    let block = lines[start..end].to_vec();
+    // A title line one to three spaces in is text, and opens a container at the margin.
+    let kept = html
+        || spaced.is_some()
+        || opens_admonition(lines[start].trim_start())
+        || is_verbatim_paragraph(&block)
+        || (block.len() > 1 && opens_description(lines, end))
+        || is_entry_paragraph(&block, options.settings.line_width);
+    let block = if kept {
+        Block::Opaque(block)
+    } else {
+        Block::Paragraph(block)
+    };
+    (block, end)
 }
 
 /// Return the index past the front matter `lines`, a page, open on, or `None` when they open on
@@ -573,8 +633,10 @@ fn comments_end(lines: &[&str]) -> usize {
 fn container_ends(lines: &[&str]) -> HashMap<usize, usize> {
     let mut ends = HashMap::new();
     let mut colons = Vec::new();
-    // The first line of each block of slashes open, and its count of them.
+    // The first line of each block of slashes open, and its count of them; and the blocks open of
+    // each count.
     let mut slashes: Vec<(usize, usize)> = Vec::new();
+    let mut open: HashMap<usize, usize> = HashMap::new();
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index];
@@ -590,12 +652,19 @@ fn container_ends(lines: &[&str]) -> HashMap<usize, usize> {
             }
         } else if SLASHES.is_match(line) {
             slashes.push((start, count));
+            *open.entry(count).or_default() += 1;
         } else if CLOSING.is_match(line) {
             if count == 0 {
                 ends.extend(colons.pop().map(|opening| (opening, index)));
-            } else if let Some(open) = slashes.iter().rposition(|&(_, length)| length == count) {
-                ends.insert(slashes[open].0, index);
-                slashes.truncate(open);
+            } else if open.get(&count).is_some_and(|&blocks| blocks > 0) {
+                // The blocks opened inside the one closed end with it, none of them closed.
+                while let Some((opening, length)) = slashes.pop() {
+                    *open.entry(length).or_default() -= 1;
+                    if length == count {
+                        ends.insert(opening, index);
+                        break;
+                    }
+                }
             }
         }
     }
@@ -629,9 +698,9 @@ pub(crate) fn is_container_line(line: &str) -> bool {
     COLONS.is_match(line) || SLASHES.is_match(line) || CLOSING.is_match(line)
 }
 
-/// Return whether `line` holds text four spaces in or more.
+/// Return whether `line` holds text four columns in or more.
 fn is_indented(line: &str) -> bool {
-    !is_blank(line) && leading_spaces(line) >= 4
+    !is_blank(line) && indentation(line) >= 4
 }
 
 /// Return whether the first line of `lines` from `start` on that is not blank opens a description,
@@ -640,7 +709,7 @@ fn opens_description(lines: &[&str], start: usize) -> bool {
     lines[start..]
         .iter()
         .find(|line| !is_blank(line))
-        .is_some_and(|line| leading_spaces(line) < 4 && is_description(line.trim_start()))
+        .is_some_and(|line| indentation(line) < 4 && is_description(line.trim_start()))
 }
 
 /// Return whether `text`, a line past its indentation, is a description: a `:` and a space.
@@ -717,11 +786,11 @@ fn past_html(block: &[&str]) -> Place {
             continue;
         }
         let end = run_end(block, index, |line| !is_blank(line));
-        if index == 0 || line.trim_start().starts_with('<') && leading_spaces(line) < 4 {
+        if index == 0 || line.trim_start().starts_with('<') && indentation(line) < 4 {
             for line in &block[index..end] {
                 place.read(line);
             }
-        } else if leading_spaces(line) < 4 {
+        } else if indentation(line) < 4 {
             place = Inline::after(place, &block[index..end]).place;
         }
         index = end;
@@ -842,11 +911,13 @@ fn opaque_block<'a>(
     if opens_admonition(block[0]) && !options.containers.reads(block[0]) {
         return Block::Opaque(block);
     }
-    let formatted = admonition(&block).or_else(|| quote(&block)).or_else(|| {
-        html_block_tag(block[0])
-            .filter(|_| html_only)
-            .map(|_| Block::Html(block.clone()))
-    });
+    let formatted = admonition(&block)
+        .or_else(|| quote(&block, options))
+        .or_else(|| {
+            html_block_tag(block[0])
+                .filter(|_| html_only)
+                .map(|_| Block::Html(block.clone()))
+        });
     formatted.unwrap_or(Block::Opaque(block))
 }
 
@@ -940,19 +1011,21 @@ fn admonition<'a>(lines: &[&'a str]) -> Option<Block<'a>> {
     })
 }
 
-/// Return the quote `lines` hold, each line without its `>` and the space after it; `None` when the
-/// first line opens on no `>` at the first column, or when the quote has no text. A lazy line, under
-/// the first and opening on no `>`, is part of the quote as Python-Markdown's `BlockQuoteProcessor`
-/// reads it, and takes its `>` back: its text stays as written, which that processor reads the same
-/// with or without the `>`. A quote nested in it stays in its content, `>` and all, read there in
-/// turn.
-fn quote<'a>(lines: &[&'a str]) -> Option<Block<'a>> {
+/// Return the quote `lines`, of a text read with `options`, hold, each line without its `>` and the
+/// space after it; `None` when the first line opens on no `>` at the first column, when a tab
+/// follows one, or when the quote has no text. A lazy line, under the first and opening on no `>`,
+/// is part of the quote as Python-Markdown's `BlockQuoteProcessor` reads it, and takes its `>`
+/// back: its text stays as written, which that processor reads the same with or without the `>`.
+/// `None` when CommonMark reads that line outside the quote. A quote nested in it stays in its
+/// content, `>` and all, read there in turn.
+fn quote<'a>(lines: &[&'a str], options: Options) -> Option<Block<'a>> {
     lines.first()?.strip_prefix('>')?;
     // An indented `>` under the first line is a lazy line to CommonMark and a quote marker to
     // Python-Markdown: such a quote is kept as written.
     if lines[1..]
         .iter()
         .any(|line| line.starts_with(' ') && line.trim_start().starts_with('>'))
+        || lines.iter().any(|line| line.starts_with(">\t"))
     {
         return None;
     }
@@ -965,7 +1038,30 @@ fn quote<'a>(lines: &[&'a str]) -> Option<Block<'a>> {
         .collect();
     // An empty one has no text to write back behind its `>`.
     let empty = content.iter().all(|line| is_blank(line));
-    (!empty).then_some(Block::Quote(content))
+    let lazy = lines.iter().any(|line| !line.starts_with('>'));
+    if empty || lazy && !joins_its_lazy_lines(lines, &content, options) {
+        return None;
+    }
+    Some(Block::Quote(content))
+}
+
+/// Return whether the quote `lines`, of a text read with `options`, renders the same once each line
+/// of its `content` has its `>`.
+fn joins_its_lazy_lines(lines: &[&str], content: &[&str], options: Options) -> bool {
+    if options.depth >= MAX_LAZY {
+        return false;
+    }
+    let quoted: Vec<String> = content
+        .iter()
+        .map(|line| format!("{QUOTE_PREFIX}{line}"))
+        .collect();
+    verify::compare(
+        &lines.join("\n"),
+        &quoted.join("\n"),
+        None,
+        options.containers,
+    )
+    .is_ok()
 }
 
 /// Return the quote of a list that `lines` hold, formatted as one of a text read with `options` is,
@@ -979,7 +1075,7 @@ pub(crate) fn format_quote(
     if options.depth >= MAX_NESTING || options.listed >= MAX_LISTED {
         return None;
     }
-    let block = quote(lines)?;
+    let block = quote(lines, options)?;
     let options = Options {
         listed: options.listed + 1,
         ..options
@@ -1000,7 +1096,7 @@ pub(crate) fn opens_admonition(line: &str) -> bool {
 /// Return whether `line` opens a block kept as it is, an admonition or a quote.
 fn is_opaque_start(line: &str) -> bool {
     let trimmed = line.trim_start();
-    leading_spaces(line) >= 4
+    indentation(line) >= 4
         || opens_admonition(line)
         || trimmed.starts_with('<')
         || trimmed.starts_with('>')
@@ -1075,7 +1171,7 @@ pub(crate) fn breaks_after_text(line: &str) -> bool {
 /// cells, which opens no raw HTML block, taken out before.
 fn opens_table(lines: &[&str], index: usize) -> bool {
     let line = lines[index];
-    leading_spaces(line) <= 3
+    indentation(line) <= 3
         && html_block_tag(line).is_none()
         && (line.trim_start().starts_with('|')
             || (line.contains('|')
@@ -1261,7 +1357,7 @@ pub(crate) fn opening_fence(line: &str) -> Option<&str> {
 /// Return the marker `line` opens a fence with as a block's first line, as `opening_fence` reads
 /// one, at most three spaces in.
 fn fence_opener(line: &str) -> Option<&str> {
-    opening_fence(line).filter(|_| leading_spaces(line) <= 3)
+    opening_fence(line).filter(|_| indentation(line) <= 3)
 }
 
 /// Return whether `line` closes the fence opened with `marker`: that character alone, at least as
@@ -1284,10 +1380,10 @@ pub(crate) fn closes_fence(line: &str, marker: &str) -> bool {
 /// the text end at `comments`.
 fn opaque_end(lines: &[&str], start: usize, comments: usize) -> usize {
     let admonition = opens_admonition(lines[start]);
-    let indented_body = admonition || leading_spaces(lines[start]) >= 4;
+    let indented_body = admonition || indentation(lines[start]) >= 4;
     let html = html_block_end(lines, start, comments);
     let mut index = html.map_or(start + 1, |(end, _)| end);
-    if html.is_some() && runs_to_blank_line(lines[start]) {
+    if runs_to_blank_line(lines[start]) {
         return run_end(lines, index, |line| !is_blank(line));
     }
     if html.is_some_and(|(_, closes_line)| closes_line)
@@ -1300,7 +1396,7 @@ fn opaque_end(lines: &[&str], start: usize, comments: usize) -> usize {
         if is_blank(line) {
             let next = lines[index..].iter().position(|line| !is_blank(line));
             match next {
-                Some(offset) if indented_body && leading_spaces(lines[index + offset]) >= 4 => {
+                Some(offset) if indented_body && indentation(lines[index + offset]) >= 4 => {
                     index += offset;
                 }
                 _ => break,
@@ -1309,6 +1405,8 @@ fn opaque_end(lines: &[&str], start: usize, comments: usize) -> usize {
             && interrupts_paragraph(line)
         {
             break;
+        } else if !indented_body && HTML_TO_BLANK.is_match(line) {
+            return run_end(lines, index, |line| !is_blank(line));
         } else {
             index += 1;
         }
@@ -1333,14 +1431,50 @@ fn html_closes(lines: &[&str], start: usize, end: usize) -> bool {
 
 /// Return whether the raw HTML block opening on `line` runs on to a blank line as CommonMark reads
 /// it, past its end tag: any but a comment and the elements whose end tag ends it (`<pre>`,
-/// `<script>`, `<style>`, `<textarea>`).
+/// `<script>`, `<style>`, `<textarea>`); the end tag of a block, and a tag alone on its line, open
+/// one too.
 fn runs_to_blank_line(line: &str) -> bool {
-    html_block_tag(line).is_some_and(|tag| {
-        !matches!(
+    match html_block_tag(line) {
+        Some(tag) => !matches!(
             tag.as_str(),
             "!--" | "pre" | "script" | "style" | "textarea"
-        )
-    })
+        ),
+        None => HTML_TO_BLANK.is_match(line) || LONE_TAG.is_match(line),
+    }
+}
+
+/// Return the index past the list whose items end at `end` when a raw HTML block right under them
+/// goes on into more items: CommonMark reads the block in the last item, and the list past it.
+/// `None` when no such block touches them, or none of its lines past its end tag opens an item. The
+/// comments of the text end at `comments`.
+fn end_over_html(lines: &[&str], end: usize, comments: usize) -> Option<usize> {
+    let mut end = end;
+    let mut found = None;
+    while lines
+        .get(end)
+        .is_some_and(|line| leading_spaces(line) >= 2 && html_block_tag(line).is_some())
+        && let Some((html_end, _)) = html_block_end(lines, end, comments)
+    {
+        let past = run_end(lines, html_end, |line| !is_blank(line));
+        if !lines[html_end..past]
+            .iter()
+            .any(|line| LIST_ITEM.is_match(line))
+        {
+            break;
+        }
+        // The list goes on past the blank line as past any other.
+        let next = run_end(lines, past, is_blank);
+        let goes_on = lines
+            .get(next)
+            .is_some_and(|line| LIST_ITEM.is_match(line) || indentation(line) >= 2);
+        end = if goes_on {
+            list::end(lines, next)
+        } else {
+            past
+        };
+        found = Some(end);
+    }
+    found
 }
 
 /// Return the index of the first line of `lines` from `start` on that fails `keep`, or their count
@@ -1353,7 +1487,7 @@ fn run_end(lines: &[&str], start: usize, keep: impl Fn(&str) -> bool) -> usize {
 }
 
 /// Return the index past the last line of text of the run of lines from `start` indented by two
-/// spaces or more, blank lines, fences and raw HTML blocks among them taken whole. The comments of
+/// columns or more, blank lines, fences and raw HTML blocks among them taken whole. The comments of
 /// the text end at `comments`.
 fn indented_end(lines: &[&str], start: usize, comments: usize) -> usize {
     let mut index = start;
@@ -1361,7 +1495,7 @@ fn indented_end(lines: &[&str], start: usize, comments: usize) -> usize {
     while index < lines.len() {
         if is_blank(lines[index]) {
             index += 1;
-        } else if leading_spaces(lines[index]) >= 2 {
+        } else if indentation(lines[index]) >= 2 {
             index = whole_end(lines, index, comments);
             end = index;
         } else {
@@ -1392,6 +1526,20 @@ fn trim_trailing_blank<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 /// Return whether `line` holds nothing but spaces that break, a no-break space being text.
 pub(crate) fn is_blank(line: &str) -> bool {
     line.trim_matches(wrap::is_break_space).is_empty()
+}
+
+/// Return the column the text of `line` opens at, as CommonMark counts it, a tab reaching the next
+/// multiple of four.
+pub(crate) fn indentation(line: &str) -> usize {
+    let mut column = 0;
+    for character in line.chars() {
+        match character {
+            ' ' => column += 1,
+            '\t' => column = (column / 4 + 1) * 4,
+            _ => break,
+        }
+    }
+    column
 }
 
 /// Return the count of spaces opening `line`.

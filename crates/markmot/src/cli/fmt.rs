@@ -1,22 +1,21 @@
 //! `markmot fmt`.
 
 use std::collections::HashSet;
+use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 use clap::Args;
-use markmot::{Refusal, format};
 use similar::TextDiff;
 
 use super::config::{Choices, Layouts};
 use super::pages;
 use super::replace::{Outcome, replace};
+use super::{FAILURE, SUCCESS, USAGE};
+use crate::{Refusal, format};
 
 /// The path standing for the standard input.
 const STANDARD_INPUT: &str = "-";
-/// The exit code of a wrong file, setting or argument.
-const USAGE: u8 = 2;
 
 /// The arguments of `markmot fmt`.
 #[derive(Args, Debug)]
@@ -53,13 +52,13 @@ struct Tally {
 
 impl Tally {
     /// Return the exit code of the run, which wrote nothing when `dry`.
-    fn exit_code(&self, dry: bool) -> ExitCode {
+    fn exit_code(&self, dry: bool) -> u8 {
         if self.failed > 0 {
-            ExitCode::from(USAGE)
+            USAGE
         } else if self.overtaken > 0 || (dry && self.changed + self.refused > 0) {
-            ExitCode::FAILURE
+            FAILURE
         } else {
-            ExitCode::SUCCESS
+            SUCCESS
         }
     }
 
@@ -80,7 +79,7 @@ impl Tally {
 }
 
 /// Run `markmot fmt` and return its exit code.
-pub(crate) fn run(arguments: &Arguments) -> ExitCode {
+pub(crate) fn run(arguments: &Arguments) -> u8 {
     let standard_input = arguments
         .paths
         .iter()
@@ -92,13 +91,13 @@ pub(crate) fn run(arguments: &Arguments) -> ExitCode {
     };
     result.unwrap_or_else(|message| {
         warn(&message);
-        ExitCode::from(USAGE)
+        USAGE
     })
 }
 
 /// Format the page of the standard input to the standard output, which stays empty when the page
 /// cannot be formatted. Its settings and its flavor are those of a page of the current folder.
-fn format_standard_input(arguments: &Arguments) -> Result<ExitCode, String> {
+fn format_standard_input(arguments: &Arguments) -> Result<u8, String> {
     let name = "<stdin>";
     let text = pages::read_standard_input().map_err(|error| format!("{name}: {error}"))?;
     let folder = std::env::current_dir().map_err(|error| format!("current folder: {error}"))?;
@@ -111,7 +110,7 @@ fn format_standard_input(arguments: &Arguments) -> Result<ExitCode, String> {
         Ok(formatted) => formatted,
         Err(refusal) => {
             warn(&describe(name, &refusal));
-            return Ok(ExitCode::FAILURE);
+            return Ok(FAILURE);
         }
     };
     let changed = formatted != text;
@@ -119,14 +118,14 @@ fn format_standard_input(arguments: &Arguments) -> Result<ExitCode, String> {
         print(&diff(name, &text, &formatted))?;
     } else if !arguments.check {
         print(&formatted)?;
-        return Ok(ExitCode::SUCCESS);
+        return Ok(SUCCESS);
     }
-    Ok(ExitCode::from(u8::from(changed)))
+    Ok(if changed { FAILURE } else { SUCCESS })
 }
 
 /// Format the pages under the paths of `arguments`. A page or a folder that cannot be read or
 /// written, and a settings file that is wrong, once, are reported, and the other pages go on.
-fn format_pages(arguments: &Arguments) -> Result<ExitCode, String> {
+fn format_pages(arguments: &Arguments) -> Result<u8, String> {
     let dry = arguments.check || arguments.diff;
     let mut tally = Tally::default();
     let mut layouts = Layouts::new(arguments.choices);
@@ -207,7 +206,10 @@ fn describe(name: &str, refusal: &Refusal) -> String {
     let line = refusal
         .line()
         .map_or_else(String::new, |line| format!(":{line}"));
-    format!("{name}{line}: {refusal}; left as written")
+    let cause = refusal
+        .source()
+        .map_or_else(String::new, |cause| format!(": {cause}"));
+    format!("{name}{line}: {refusal}{cause}; left as written")
 }
 
 /// Return the unified diff of the page `name`.

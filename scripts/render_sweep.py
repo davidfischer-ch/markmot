@@ -10,11 +10,16 @@ diff. A folder holding an `input.md` and an `expected.md`, a fixture, compares t
 Nothing is written under the roots.
 
 The copies are formatted with the default settings: no `markmot.toml` or `pyproject.toml` is read.
-A page that is not UTF-8 text, or whose `mkdocs.yml` cannot be read, is skipped and counted.
+A page that is not UTF-8 text, or whose `mkdocs.yml` this script or `markmot` cannot read, is
+skipped and counted.
 
 Three differences pass: a list of single paragraphs gone from loose to tight, a heading's closing
 run of `#` read as one once the spaces after it are gone, and a page whose list nesting comes closer
-to GitLab's.
+to GitLab's, counted by the tags the two renders differ on.
+
+Python-Markdown itself misreads two constructs, whose pages may be reported though `markmot` keeps
+their meaning: a fence whose language holds a comma (```` ```rust,ignore ````), which it reads as
+text, and a list nested at two spaces, whose items it reads at one level.
 
 Run from the root of the repository, with a Python holding `markdown`, `pymdown-extensions` and
 `pyyaml`, after `cargo build --bins --examples`:
@@ -27,12 +32,12 @@ from __future__ import annotations
 import argparse
 import difflib
 import functools
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -138,15 +143,15 @@ class Site:
 
 
 def nearest_site(page: Path) -> Site | None:
-    """Return the `mkdocs.yml` in the nearest folder above `page`, the repository root the last one
-    searched, as `markmot` finds it."""
+    """Return the `mkdocs.yml` in the nearest folder above `page`, the root of the repository the
+    last one searched, or that of the file system outside a repository, as `markmot` finds it."""
     found = None
     for folder in page.resolve().parents:
         if found is None:
             found = next((folder / name for name in CONFIGS if (folder / name).is_file()), None)
         if (folder / '.git').exists():
             return Site(found, folder) if found else None
-    return Site(found, found.parent) if found else None
+    return Site(found, Path(found.anchor)) if found else None
 
 
 def merge(parent: Any, child: Any) -> Any:
@@ -181,7 +186,8 @@ def load(config: Path) -> tuple[dict[str, Any], tuple[Path, ...]]:
 
         parent = read.pop('INHERIT', None)
         document = merge(read, document)
-        path = None if parent is None else (path.parent / str(parent)).resolve()
+        # As MkDocs joins the two, from the folder of a link rather than of its target.
+        path = None if parent is None else Path(os.path.normpath(path.parent / str(parent)))
     return document, tuple(files)
 
 
@@ -281,19 +287,17 @@ def nesting(text: str, config: Path | None, gitlab: bool) -> list[list[str]]:
     return [NESTING.findall(tighten(read(part))) for part in split_documents(text, enabled)]
 
 
-def count_mismatches(text: str, config: Path | None) -> Counter[tuple[int, str, str]]:
-    """Return where the list nesting of `text` differs between Python-Markdown and GitLab: each
-    differing run of tags, by document, as the tags each renderer has there."""
-    found: Counter[tuple[int, str, str]] = Counter()
+def count_mismatches(text: str, config: Path | None) -> int:
+    """Return the number of tags of the list nesting of `text` that Python-Markdown and GitLab
+    render without the other."""
+    count = 0
     mkdocs_documents = nesting(text, config, gitlab=False)
-    pairs = zip(mkdocs_documents, nesting(text, config, gitlab=True), strict=True)
-    for index, (mkdocs, gitlab) in enumerate(pairs):
+    for mkdocs, gitlab in zip(mkdocs_documents, nesting(text, config, gitlab=True), strict=True):
         matcher = difflib.SequenceMatcher(a=mkdocs, b=gitlab, autojunk=False)
         for operation, start, end, other_start, other_end in matcher.get_opcodes():
             if operation != 'equal':
-                tags = (' '.join(mkdocs[start:end]), ' '.join(gitlab[other_start:other_end]))
-                found[index, *tags] += 1
-    return found
+                count += end - start + other_end - other_start
+    return count
 
 
 def strip_closing_runs(original: str, html: str) -> str:
@@ -375,12 +379,24 @@ def copy_page(page: Path, site: Site | None, folder: Path) -> Path:
     return Path(shutil.copy(page, home / page.name))
 
 
+def failed_copies(messages: str, temporary: Path) -> dict[str, str]:
+    """Return the first of the `messages` of `markmot fmt` that reports a file it cannot read, by
+    the folder of `temporary` holding that file."""
+    found: dict[str, str] = {}
+    pattern = re.compile(rf'markmot: {re.escape(str(temporary))}/([0-9]+)/(.*)')
+    for line in messages.splitlines():
+        if (match := pattern.match(line)) and not line.endswith('; left as written'):
+            found.setdefault(match[1], match[2])
+    return found
+
+
 def sweep(root: Path, markmot: Path, result: Result) -> None:
     """Format a copy of each page under `root` and compare its render with the original's."""
-    with tempfile.TemporaryDirectory() as temporary:
+    with tempfile.TemporaryDirectory() as created:
+        temporary = Path(created).resolve()
         copies: dict[Path, tuple[Path, Path | None]] = {}
         for index, page in enumerate(pages(root)):
-            folder = Path(temporary) / str(index)
+            folder = temporary / str(index)
             (folder / '.git').mkdir(parents=True)
             try:
                 page.read_text(encoding='utf-8')
@@ -399,7 +415,8 @@ def sweep(root: Path, markmot: Path, result: Result) -> None:
             text=True,
             check=False,
         )
-        if run.returncode not in (0, 1):
+        failed = failed_copies(run.stderr, temporary)
+        if run.returncode not in (0, 1) and not (run.returncode == 2 and failed):
             raise SystemExit(f'{markmot} fmt failed on {root}:\n{run.stderr}')
         by_copy = {str(copy): page for page, (copy, _) in copies.items()}
         for line in run.stderr.splitlines():
@@ -407,6 +424,10 @@ def sweep(root: Path, markmot: Path, result: Result) -> None:
                 path = line.removeprefix('markmot: ').split(':', 1)[0]
                 result.refused.append(f'{by_copy.get(path, path)}: {line.split(": ", 2)[-1]}')
         for page, (copy, config) in copies.items():
+            if message := failed.get(copy.relative_to(temporary).parts[0]):
+                result.skipped.append(f'{page}: {message}')
+                continue
+
             result.pages += 1
             original, formatted = page.read_text('utf-8'), copy.read_text('utf-8')
             if original == formatted:

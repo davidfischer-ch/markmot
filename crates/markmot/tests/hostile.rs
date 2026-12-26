@@ -47,11 +47,10 @@ fn random_settings(state: &mut u64) -> Settings {
         LineWidth::new(40).unwrap(),
         LineWidth::default(),
     ];
-    Settings {
-        line_width: *pick(&widths, state),
-        bullet: *pick(&[Bullet::Star, Bullet::Dash], state),
-        blank_lines_before_heading: *pick(&[HeadingGap::One, HeadingGap::Two], state),
-    }
+    Settings::default()
+        .with_line_width(*pick(&widths, state))
+        .with_bullet(*pick(&[Bullet::Star, Bullet::Dash], state))
+        .with_blank_lines_before_heading(*pick(&[HeadingGap::One, HeadingGap::Two], state))
 }
 
 #[test]
@@ -175,6 +174,20 @@ fn comments_never_closed_end_quickly() {
         "comments in items",
         "* <!-- a\n\n  <!-- b\n\n".repeat(20_000),
     );
+}
+
+#[test]
+fn code_elements_never_closed_end_quickly() {
+    ends_quickly("code elements", "a <code>x\n\n".repeat(40_000));
+    ends_quickly("end tags", format!("{}a\n", "<code></pre>".repeat(40_000)));
+}
+
+#[test]
+fn blocks_of_slashes_never_closed_end_quickly() {
+    let text = "/// a\n".repeat(160_000) + &"////\n".repeat(160_000);
+    ends_quickly("slashes", text);
+    let nested = "//// a\n/// b\n".repeat(80_000) + &"/////\n".repeat(160_000);
+    ends_quickly("slashes of two counts", nested);
 }
 
 #[test]
