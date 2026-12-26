@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 /// How long an answer is waited for.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// A page with a mistake on its third line.
-const WRONG: &str = "# A\n\n🎉 ![](a.png)\n";
+const WRONG: &str = "# A\n\n🎉 ![](//a/b)\n";
 
 /// Return an empty folder for the test `name`.
 fn folder(name: &str) -> PathBuf {
@@ -202,6 +202,25 @@ impl Editor {
             if is_check {
                 return;
             }
+        }
+    }
+
+    /// Wait until each of `pages`, a page and its version, is checked. What is sent up to then is
+    /// kept. The server checks a page once no message waits: after its answers.
+    fn checked_at(&mut self, pages: &[(&str, u64)]) {
+        let is_checked = |waiting: &[Value], uri: &str, version: u64| {
+            waiting.iter().any(|message| {
+                let params = &message["params"];
+                message["method"] == "textDocument/publishDiagnostics"
+                    && params["uri"] == uri
+                    && params["version"] == version
+            })
+        };
+        while !pages
+            .iter()
+            .all(|(uri, version)| is_checked(&self.waiting, uri, *version))
+        {
+            self.checked();
         }
     }
 
@@ -453,7 +472,7 @@ fn several_changes_that_wait_are_checked_once() {
     assert!(checked < 10, "{checked}");
 }
 
-/// Return the folders of the cases of `tests/fixtures`.
+/// Return the folders of the cases of `tests/fixtures` that hold one page.
 fn cases() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let folders = |path: &Path| -> Vec<PathBuf> {
@@ -465,6 +484,7 @@ fn cases() -> Vec<PathBuf> {
     folders(&root)
         .iter()
         .flat_map(|kind| folders(kind))
+        .filter(|case| case.join("input.md").exists())
         .collect()
 }
 
@@ -591,7 +611,7 @@ fn an_action_inserts_the_comment_that_leaves_the_mistake_out() {
     let versions = json!({ "workspace": { "workspaceEdit": { "documentChanges": true } } });
     for (capabilities, text, line) in [
         (json!({}), WRONG.to_owned(), 2),
-        (utf8(), format!("\u{feff}![](é.png)\n\n{WRONG}"), 0),
+        (utf8(), format!("\u{feff}![](//é/b)\n\n{WRONG}"), 0),
         (versions, WRONG.replace('\n', "\r\n"), 2),
     ] {
         let mut editor = Editor::open(&[&root], &capabilities);
@@ -640,10 +660,10 @@ fn the_settings_are_read_again_when_they_change() {
     let asked = editor.told("client/registerCapability");
     let method = &asked["registrations"][0]["method"];
     assert_eq!(method, "workspace/didChangeWatchedFiles");
-    let answer = json!({ "jsonrpc": "2.0", "id": "watch-settings", "result": null });
+    let answer = json!({ "jsonrpc": "2.0", "id": "watch-files", "result": null });
     editor.send(&answer.to_string());
     let uri = address(&root.join("docs/a.md"));
-    let text = "- a\n\n![](a.png)\n";
+    let text = "- a\n\n![](//a/b)\n";
     editor.open_page(&uri, text);
     assert_eq!(editor.mistakes().len(), 1);
     assert!(editor.formatted(&uri, text, "utf-16").starts_with("* a"));
@@ -670,6 +690,7 @@ fn the_settings_are_read_again_when_they_change() {
     let shown = editor.texts("window/showMessage");
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(shown[0].contains("markmot.toml:1: "), "{}", shown[0]);
+    editor.checked_at(&[(&uri, 4), (&other, 1)]);
     editor.waiting.clear();
 
     // Corrected, then wrong again.
@@ -903,6 +924,106 @@ fn an_action_still_works_once_the_page_is_formatted() {
         editor.waiting.clear();
     }
     assert!(tried > 40, "{tried}");
+}
+
+/// Return the check that finds each of `mistakes`.
+fn codes(mistakes: &[Value]) -> Vec<&str> {
+    let codes = mistakes.iter().map(|mistake| mistake["code"].as_str());
+    codes.map(Option::unwrap).collect()
+}
+
+#[test]
+fn the_links_of_a_template_are_left_alone() {
+    let root = repository("template");
+    let uri = address(&root.join("a.md"));
+    let mut editor = Editor::open(&[&root], &json!({}));
+    editor.open_page(&uri, "# The {{ boat }}\n\n[a](gone.md) [b](#gone)\n");
+    assert_eq!(editor.mistakes(), Vec::<Value>::new());
+}
+
+#[test]
+fn the_links_of_a_page_follow_the_files_they_lead_to() {
+    let root = repository("links");
+    let page = root.join("docs/a.md");
+    let other = root.join("docs/b.md");
+    fs::create_dir(root.join("docs")).unwrap();
+    // The text checked is the one of the editor.
+    fs::write(&page, "[a](one.md) [b](two.md)\n").unwrap();
+    let uri = address(&page);
+    let mut editor = Editor::open(&[&root], &json!({}));
+    editor.open_page(&uri, "[b](b.md#times) [a](a.md#here)\n\n# Here\n");
+    let mistakes = editor.mistakes();
+    assert_eq!(codes(&mistakes), ["link-file"]);
+    assert!(
+        mistakes[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("docs/b.md")
+    );
+    // The files read are kept from a key to the next, up to a save.
+    fs::write(&other, "# B\n").unwrap();
+    editor.change(
+        &uri,
+        2,
+        "[b](b.md#times) [a](a.md#here)\n\n# Here\n\nMore.\n",
+    );
+    assert_eq!(codes(&editor.mistakes()), ["link-file"]);
+    editor.tell("textDocument/didSave", &about(&uri));
+    assert_eq!(codes(&editor.mistakes()), ["link-anchor"]);
+    fs::write(&other, "# Times\n").unwrap();
+    let change = json!({ "changes": [{ "uri": address(&other), "type": 2 }] });
+    editor.tell("workspace/didChangeWatchedFiles", &change);
+    assert_eq!(editor.mistakes(), Vec::<Value>::new());
+    fs::remove_file(&other).unwrap();
+    editor.tell("textDocument/didSave", &about(&uri));
+    assert_eq!(codes(&editor.mistakes()), ["link-file"]);
+}
+
+#[test]
+fn a_page_is_checked_wherever_it_is() {
+    let root = repository("links-places");
+    let text = "[b](gone.md) [c](#gone)\n";
+    let mut editor = Editor::open(&[&root], &json!({}));
+    // No path: the links to files are not checked, as on the standard input.
+    editor.open_page("untitled:Untitled-1", text);
+    assert_eq!(codes(&editor.mistakes()), ["link-anchor"]);
+    // As the command does when a page of a folder it skips is named.
+    editor.open_page(&address(&root.join(".github/a.md")), text);
+    assert_eq!(codes(&editor.mistakes()), ["link-file", "link-anchor"]);
+    editor.open_page(&address(&root.join("node_modules/a/b.md")), text);
+    assert_eq!(codes(&editor.mistakes()), ["link-anchor"]);
+    // Outside a repository, in a folder that is there and in one that is not.
+    let outside = std::env::temp_dir().join(format!("markmot-{}-outside", std::process::id()));
+    fs::create_dir(&outside).unwrap();
+    editor.open_page(&address(&outside.join("a.md")), text);
+    let mistakes = editor.mistakes();
+    fs::remove_dir(&outside).unwrap();
+    assert_eq!(codes(&mistakes), ["link-file", "link-anchor"]);
+    for uri in ["file:///nowhere/a.md", "file:///", "file:///a%FF/b.md"] {
+        editor.open_page(uri, text);
+        assert!(codes(&editor.mistakes()).contains(&"link-anchor"), "{uri}");
+    }
+    assert_eq!(editor.texts("window/logMessage"), Vec::<String>::new());
+}
+
+#[test]
+fn an_action_leaves_out_a_link_to_another_file() {
+    let root = repository("links-actions");
+    fs::write(root.join("b.md"), "# B\n").unwrap();
+    let uri = address(&root.join("a.md"));
+    let mut editor = Editor::open(&[&root], &json!({}));
+    for (link, check) in [("gone.md", "link-file"), ("b.md#gone", "link-anchor")] {
+        let text = format!("# A\n\n[b]({link})\n\n[c](none.md)\n");
+        editor.open_page(&uri, &text);
+        assert_eq!(codes(&editor.mistakes()), [check, "link-file"]);
+        let actions = editor.actions(&uri, 2);
+        assert_eq!(actions.len(), 1);
+        let title = format!("Leave out {check} in this block");
+        assert_eq!(actions[0]["title"], title);
+        let text = applied(&text, &actions[0]["edit"]["changes"][&uri], "utf-16");
+        editor.change(&uri, 2, &text);
+        assert_eq!(codes(&editor.mistakes()), ["link-file"], "{text}");
+    }
 }
 
 #[test]

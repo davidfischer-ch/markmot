@@ -18,7 +18,8 @@
 //! ```
 //!
 //! [`check()`] finds the mistakes of a text, such as an image without a description. [`Checks`]
-//! holds the checks to run, and [`CHECKS`] describes them.
+//! holds the checks to run, and [`CHECKS`] describes them. [`Repository`] also checks the links
+//! from one file to another: it reads them through the [`Files`] you give it.
 //!
 //! The command `markmot` comes with the feature `cli`, which is on by default. To use the library
 //! alone, set `default-features = false`.
@@ -26,7 +27,9 @@
 use std::ops::RangeInclusive;
 use std::panic::{self, AssertUnwindSafe};
 
-pub use check::{ByDefault, CHECKS, Check, Checks, Finding, UnknownCheck, check};
+pub use check::{
+    ByDefault, CHECKS, Check, Checks, Files, Finding, Repository, UnknownCheck, check,
+};
 pub use flavor::{Extension, Flavor, SiteConfig, SiteError};
 pub use jinja::{Delimiters, Rejected, UnreadJinja};
 pub use refusal::Refusal;
@@ -39,9 +42,11 @@ mod check;
 pub mod cli;
 mod fallback;
 mod flavor;
+mod gitignore;
 mod html;
 mod jinja;
 mod list;
+mod paths;
 mod refusal;
 mod settings;
 mod spaces;

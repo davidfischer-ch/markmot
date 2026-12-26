@@ -88,7 +88,9 @@ pub(crate) fn run(arguments: &Arguments) -> u8 {
 /// Format the page of the standard input to the standard output, which stays empty when the page
 /// cannot be formatted.
 fn format_standard_input(arguments: &Arguments) -> Result<u8, String> {
-    let Input { path, text, layout } = inputs::standard(Layouts::new(arguments.choices))?;
+    let Input {
+        path, text, layout, ..
+    } = inputs::standard(Layouts::new(arguments.choices))?;
     let name = &path.display().to_string();
     let formatted = match format_page(&text, &layout.settings, &layout.flavor) {
         Ok(formatted) => text_of(name, formatted),
@@ -123,7 +125,9 @@ fn format_pages(arguments: &Arguments) -> Result<u8, String> {
 /// Format the page `input` as `arguments` say, and count it in `tally`. One that cannot be
 /// formatted or written is reported.
 fn format_one(input: &Input, arguments: &Arguments, tally: &mut Tally) -> Result<(), String> {
-    let Input { path, text, layout } = input;
+    let Input {
+        path, text, layout, ..
+    } = input;
     let name = &path.display().to_string();
     let formatted = match format_page(text, &layout.settings, &layout.flavor) {
         Ok(formatted) => text_of(name, formatted),

@@ -4,9 +4,13 @@ use std::error::Error;
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 
+use files::SiteFiles;
+
 use crate::jinja::{Delimiters, Dialect, UnreadJinja};
 use crate::refusal::panic_message;
 use crate::yaml::{self, Node};
+
+mod files;
 
 /// The key of a `mkdocs.yml` naming the file it inherits from.
 const INHERIT: &str = "INHERIT";
@@ -68,8 +72,11 @@ pub enum Extension {
     Tabbed,
 }
 
+/// The names of the file of a site, the first one found in a folder.
+pub(crate) const SITE_FILES: [&str; 2] = ["mkdocs.yml", "mkdocs.yaml"];
+
 /// What the checks read of a MkDocs site, beside its layout.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Site {
     /// Whether `pymdownx.magiclink` makes a link of a bare address.
     pub(crate) magiclink: bool,
@@ -78,6 +85,8 @@ pub(crate) struct Site {
     pub(crate) defines_elsewhere: bool,
     /// Whether the site sets how `toc` makes an anchor of a heading.
     pub(crate) own_anchors: bool,
+    /// Where its pages are, and which files its build may make.
+    pub(crate) files: SiteFiles,
 }
 
 /// How a project's site reads its pages: the Jinja of mkdocs-macros, `md_in_html` and the
@@ -104,6 +113,9 @@ pub struct Flavor {
     pub(crate) containers: Containers,
     /// The MkDocs site the page is part of, `None` for a page of no site.
     pub(crate) site: Option<Site>,
+    /// The files of a site that may insert the page in one of its own: the page is then beside that
+    /// site, not in it.
+    included_by: Option<SiteFiles>,
 }
 
 impl Default for Flavor {
@@ -115,6 +127,7 @@ impl Default for Flavor {
             md_in_html: true,
             containers: Containers::ALL,
             site: None,
+            included_by: None,
         }
         .unread_jinja(UnreadJinja::Text)
     }
@@ -129,6 +142,7 @@ impl Flavor {
             md_in_html: false,
             containers: Containers::NONE,
             site: None,
+            included_by: None,
         }
     }
 
@@ -170,7 +184,36 @@ impl Flavor {
     /// `mkdocs.yml`: read in the same way, and checked as a page of GitHub or GitLab.
     #[must_use]
     pub fn outside_site(mut self) -> Self {
-        self.site = None;
+        let files = self.site.take().map(|site| site.files);
+        self.included_by = files.filter(|files| files.includes).or(self.included_by);
+        self
+    }
+
+    /// Return the folder of the pages of a site that may insert the page in one of its own, from
+    /// the root of the repository.
+    pub(crate) fn included_from(&self) -> Option<String> {
+        self.included_by.as_ref()?.docs()
+    }
+
+    /// Return the flavor of a site whose `mkdocs.yml` is in `folder`, a path from the root of the
+    /// repository with `/` between its parts; without it, that file is at the root. The checks of
+    /// the links to a file read it: see [`Repository`](crate::Repository).
+    #[must_use]
+    pub fn in_folder(mut self, folder: &str) -> Self {
+        let own = self.site.as_mut().map(|site| &mut site.files);
+        for files in own.into_iter().chain(&mut self.included_by) {
+            files.set_folder(folder);
+        }
+        self
+    }
+
+    /// Return the flavor of a site that is part of another one, which may make pages or change
+    /// those there are.
+    #[cfg(feature = "cli")]
+    pub(crate) fn inside_another_site(mut self) -> Self {
+        if let Some(site) = &mut self.site {
+            site.files.set_makes_pages();
+        }
         self
     }
 
@@ -322,7 +365,9 @@ impl SiteConfig {
                 own_anchors: ["slugify", "separator"]
                     .iter()
                     .any(|key| sets(&["toc", "markdown.extensions.toc"], key)),
+                files: SiteFiles::of(&self.document, self.docs_dir()),
             }),
+            included_by: None,
         })
     }
 }

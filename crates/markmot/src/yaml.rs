@@ -353,6 +353,66 @@ pub(crate) fn load(text: &str) -> Result<Node, Malformed> {
     }
 }
 
+/// A text of a document, and its place.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Placed {
+    /// The text.
+    pub(crate) text: String,
+    /// Its line, counted from 1.
+    pub(crate) line: usize,
+    /// Its column, counted in characters from 1, at its opening quote when it has one.
+    pub(crate) column: usize,
+}
+
+/// Return each text of the value the first document of `text` gives `key`, in order: the entries
+/// of its sequences and the values of its mappings. One with a tag, in a collection with one, or
+/// behind an alias is left out.
+pub(crate) fn texts_under(text: &str, key: &str) -> Result<Vec<Placed>, ScanError> {
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+    let mut parser = Parser::new_from_str(text);
+    let mut found = Vec::new();
+    // For each collection open, whether its next node is a key, `None` in a sequence, and whether a
+    // tag gives it another meaning.
+    let mut open: Vec<(Option<bool>, bool)> = Vec::new();
+    let mut within = false;
+    loop {
+        let (event, mark) = parser.next_token()?;
+        let is_key = matches!(open.last(), Some((Some(true), _)));
+        let tagged = open.last().is_some_and(|(_, tagged)| *tagged);
+        match event {
+            Event::DocumentEnd | Event::StreamEnd => return Ok(found),
+            Event::Scalar(value, _, _, tag) => {
+                if open.len() == 1 && is_key {
+                    within = value == key;
+                } else if within && !is_key && !tagged && tag.is_none() {
+                    found.push(Placed {
+                        text: value,
+                        line: mark.line(),
+                        column: mark.col() + 1,
+                    });
+                }
+            }
+            Event::SequenceStart(_, tag) => {
+                open.push((None, tagged || tag.is_some()));
+                continue;
+            }
+            Event::MappingStart(_, tag) => {
+                open.push((Some(true), tagged || tag.is_some()));
+                continue;
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                open.pop();
+            }
+            Event::Alias(_) => {}
+            Event::Nothing | Event::StreamStart | Event::DocumentStart => continue,
+        }
+        // A node has ended: in a mapping, a value comes after a key, and a key after a value.
+        if let Some((Some(takes_key), _)) = open.last_mut() {
+            *takes_key = !*takes_key;
+        }
+    }
+}
+
 /// Return whether `tag` makes an environment variable of its node.
 fn is_variable(tag: &Tag) -> bool {
     tag.handle == "!" && tag.suffix == "ENV"
@@ -533,6 +593,26 @@ mod tests {
     #[test]
     fn an_alias_inside_its_own_node_is_an_error() {
         assert!(message("a: &a [*a]\n").contains("alias"));
+    }
+
+    #[test]
+    fn the_texts_of_a_key_have_their_places() {
+        let written = "a: [x]\nnav:\n  - é: b.md\n  - 'c.md'\n  - d: [{e: f.md}, g.md]\n  - !x h\n\
+                       b: {nav: i}\n";
+        let found = texts_under(written, "nav").unwrap();
+        let found: Vec<(&str, usize, usize)> = found
+            .iter()
+            .map(|placed| (placed.text.as_str(), placed.line, placed.column))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("b.md", 3, 8),
+                ("c.md", 4, 5),
+                ("f.md", 5, 13),
+                ("g.md", 5, 20)
+            ]
+        );
     }
 
     #[test]

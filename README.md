@@ -92,9 +92,9 @@ markmot check docs            # report the mistakes, and change nothing
 markmot explain link-empty    # show why it is a mistake, with an example
 ```
 
-`markmot check` reports what is most likely wrong in a page: a skipped heading level, an image
-without a description, a code block that is never closed, a table row with a cell too many.
-Each line says how to correct it. Nothing is reported when a mistake is not certain.
+`markmot check` reports what is most likely wrong in a page: a link to a file or a heading that does
+not exist, an image without a description, a code block that is never closed, a table row with a
+cell too many. Each line says how to correct it. Nothing is reported when a mistake is not certain.
 
 [Find mistakes] lists the checks, and explains how to turn one off.
 
@@ -173,8 +173,8 @@ markmot = { git = "https://github.com/davidfischer-ch/markmot", default-features
 
 ## What it does not do
 
-* **It checks one page at a time.** It does not report a link to a page or a website that does not
-  exist.
+* **It does not visit websites.** It checks the links to the files of your repository, and not those
+  to other sites.
 * **It corrects no mistake itself.** `markmot check` only reports it.
 * **It repairs little.** Apart from nested lists on MkDocs, a page that renders wrong still does
   afterwards.

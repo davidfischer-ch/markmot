@@ -19,6 +19,18 @@ pub(super) struct Input<'a> {
     pub(super) text: String,
     /// Its settings and its flavor.
     pub(super) layout: Layout,
+    /// Where it is, `None` for the standard input.
+    pub(super) place: Option<Place<'a>>,
+}
+
+/// Where a page is.
+pub(super) struct Place<'a> {
+    /// The page, links followed.
+    pub(super) page: PathBuf,
+    /// The path of the command line it was found under.
+    pub(super) named: &'a Path,
+    /// The folder that path names or is in, links followed.
+    pub(super) folder: PathBuf,
 }
 
 /// Return whether `paths` name the standard input, which takes no other path beside it.
@@ -45,6 +57,7 @@ pub(super) fn standard(mut layouts: Layouts) -> Result<Input<'static>, String> {
         path: Path::new(name),
         text,
         layout,
+        place: None,
     })
 }
 
@@ -73,7 +86,7 @@ pub(super) fn each(
             }
             let read = resolved
                 .and_then(|page| Ok((pages::read(path)?, page, pages::folder_named(named)?)));
-            let (text, page, named) = match read {
+            let (text, page, folder) = match read {
                 Ok(read) => read,
                 Err(error) => {
                     warn(&format!("{}: {error}", path.display()));
@@ -81,10 +94,19 @@ pub(super) fn each(
                     continue;
                 }
             };
-            let layout = layouts.of(pages::folder_of(&page), &named);
-            seen.insert(page);
+            let layout = layouts.of(pages::folder_of(&page), &folder);
+            seen.insert(page.clone());
             match layout {
-                Ok(layout) => treat(&Input { path, text, layout })?,
+                Ok(layout) => treat(&Input {
+                    path,
+                    text,
+                    layout,
+                    place: Some(Place {
+                        page,
+                        named,
+                        folder,
+                    }),
+                })?,
                 Err(broken) => {
                     if !reported.contains(&broken) {
                         warn(&broken.to_string());

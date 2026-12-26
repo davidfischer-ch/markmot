@@ -1,0 +1,5 @@
+site_name: The boat
+plugins:
+  - i18n:
+      docs_structure: suffix
+nav: [index.md, none.md]

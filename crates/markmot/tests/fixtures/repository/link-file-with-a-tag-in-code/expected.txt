@@ -1,0 +1,2 @@
+README.md:15:1: link-file: the repository has no file times/main.yml; fix: write the path of a file that exists
+spans.md:5:1: link-anchor: no heading of the page has the anchor #none; fix: write the anchor of a heading of the page: its text in lower case, with - for each space

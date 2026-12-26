@@ -1,0 +1,5 @@
+site_name: The boat
+docs_dir: pages
+nav:
+  - index.md
+  - none.md

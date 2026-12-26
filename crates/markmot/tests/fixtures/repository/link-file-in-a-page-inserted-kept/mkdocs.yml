@@ -1,0 +1,2 @@
+site_name: The boat
+markdown_extensions: [pymdownx.snippets]

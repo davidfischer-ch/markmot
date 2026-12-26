@@ -4,21 +4,24 @@
 //! `pymdownx.details` body or a content tab is read as a text of its own, as `verify` does.
 //! Each thing found keeps its byte offset in the `Source`, and is in the order of the page.
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use comrak::arena_tree::NodeEdge;
 use comrak::nodes::{AstNode, LineColumn, NodeCodeBlock, NodeValue};
 use comrak::options::BrokenLinkReference;
-use comrak::{Arena, ResolvedReference, parse_document};
+use comrak::{Arena, Options, ResolvedReference, parse_document};
 use regex::Regex;
 
+use super::anchors::Anchors;
 use super::ignore::{self, Ignored};
 use super::source::{HIDDEN, Source, each_text, into_text, is_within, label, options, overwrite};
 use crate::blocks::is_table_separator;
 use crate::flavor::Flavor;
 use crate::verify::{Lifted, Text};
-use crate::wrap;
+use crate::{jinja, wrap};
 
 /// The elements whose text is code or no text: nothing in them is Markdown.
 const CODE_TAGS: [&str; 9] = [
@@ -44,9 +47,35 @@ static CODE_ENDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         .map(|end| Regex::new(&end).expect("a valid pattern"))
         .collect()
 });
+/// An attribute of a tag: its name, and its value between double quotes, single ones or none.
+static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\s([A-Za-z][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))"#)
+        .expect("a valid pattern")
+});
+/// A comment, or a tag.
+static TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<!--.*?-->|</?[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>"#).expect("a valid pattern")
+});
+/// A character written by its name or by its number.
+static ENTITY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+        .expect("a valid pattern")
+});
+/// What raw HTML holds and does not show: a comment, a script or a style, one never closed running
+/// to the end.
+static UNSHOWN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?is)<!--.*?(?:-->|\z)|<script\b.*?(?:</script\s*>|\z)|<style\b.*?(?:</style\s*>|\z)",
+    )
+    .expect("a valid pattern")
+});
+/// The start of the tag that opens a heading: its level.
+static HEADING_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)<h([1-6])[\s>]").expect("a valid pattern"));
 /// A heading written in HTML: its level, and its text.
 static HTML_HEADING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)<h([1-6])(?:\s[^<>]*)?>(.*?)</h[1-6]\s*>").expect("a valid pattern")
+    Regex::new(r#"(?is)<h([1-6])(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>(.*?)</h[1-6]\s*>"#)
+        .expect("a valid pattern")
 });
 
 /// A heading.
@@ -55,12 +84,15 @@ pub(super) struct Heading {
     pub(super) offset: usize,
     /// Its level, from 1.
     pub(super) level: usize,
-    /// Its text, its marks left out: `HIDDEN` where a tag gives a part of it, or a comment all.
+    /// Its text, its marks left out: `HIDDEN` where a tag gives a part of it, a comment all, or
+    /// where it ends out of the HTML that opens it.
     pub(super) text: String,
     /// The same with the descriptions of its images.
     pub(super) described: String,
     /// Whether it is a heading of the page itself, in no list, quote, admonition nor raw HTML.
     pub(super) top: bool,
+    /// Whether it is written in HTML.
+    pub(super) raw: bool,
 }
 
 /// A link or an image.
@@ -86,6 +118,8 @@ pub(super) enum LinkKind {
     Address,
     /// An address typed alone, which GitHub makes a link of.
     Bare,
+    /// The address of a tag: `<a href="address">` or `<img src="address">`.
+    Tag,
 }
 
 /// A code block.
@@ -143,6 +177,8 @@ pub(super) struct Page<'a> {
     pub(super) links: Vec<Link>,
     /// Its code blocks.
     pub(super) codes: Vec<Code>,
+    /// The bytes of its code blocks and of its code in a line, in no order.
+    code: Vec<Range<usize>>,
     /// The bytes of each block of raw HTML, a comment included.
     pub(super) html: Vec<Range<usize>>,
     /// Its tables.
@@ -153,9 +189,54 @@ pub(super) struct Page<'a> {
     pub(super) first: Option<First>,
     /// The checks its comments leave out.
     pub(super) ignored: Ignored,
+    /// Its anchors, once `anchors` has read them.
+    anchors: OnceCell<Anchors>,
+    /// Whether it holds a tag, once `holds_tag` has looked for one.
+    tagged: OnceCell<bool>,
 }
 
 impl<'a> Page<'a> {
+    /// Return the anchors of the page.
+    pub(super) fn anchors(&self) -> &Anchors {
+        self.anchors.get_or_init(|| Anchors::of(self))
+    }
+
+    /// Return whether the page holds a tag of Jinja outside its code.
+    fn holds_tag(&self) -> bool {
+        *self.tagged.get_or_init(|| {
+            let typed = &self.source.typed;
+            if !jinja::holds_tag(typed) {
+                return false;
+            }
+            // Its code is read with its tags in place: one may open in some code and end in other.
+            let mut flavor = self.flavor.clone();
+            flavor.jinja = None;
+            let mut bytes = typed.clone().into_bytes();
+            for code in Page::of(typed, &flavor).code {
+                overwrite(&mut bytes, code, b' ');
+            }
+            jinja::holds_tag(&into_text(bytes))
+        })
+    }
+
+    /// Return whether the page is a template: a tool makes the page to read of it, in another place
+    /// maybe. A site with mkdocs-macros renders its own pages in place.
+    pub(super) fn is_template(&self) -> bool {
+        (self.flavor.site.is_none() || self.flavor.jinja.is_none()) && self.holds_tag()
+    }
+
+    /// Return whether the page may bring in text written elsewhere: its headings and its labels are
+    /// then not all known.
+    pub(super) fn is_open(&self) -> bool {
+        self.source.injects(0..self.source.text.len()) || self.holds_tag()
+    }
+
+    /// Return whether one renderer at least numbers the anchor of `heading` with those of the
+    /// others: on a site, a heading written in HTML has no anchor but its own `id`.
+    pub(super) fn numbers(&self, heading: &Heading) -> bool {
+        !heading.raw || self.flavor.site.is_none()
+    }
+
     /// Return the page `text` read in `flavor`.
     pub(super) fn of(text: &str, flavor: &'a Flavor) -> Self {
         let source = Source::of(text, flavor);
@@ -170,6 +251,7 @@ impl<'a> Page<'a> {
             mut headings,
             mut links,
             mut codes,
+            code,
             mut html,
             mut tables,
             mut paragraphs,
@@ -193,11 +275,14 @@ impl<'a> Page<'a> {
             headings,
             links,
             codes,
+            code,
             html,
             tables,
             paragraphs,
             first,
             ignored,
+            anchors: OnceCell::new(),
+            tagged: OnceCell::new(),
         };
         page.hide_code_elements();
         page.hide_escapes();
@@ -332,6 +417,8 @@ struct Reader<'a> {
     links: Vec<Link>,
     /// As `Page` holds them, in no order.
     codes: Vec<Code>,
+    /// As `Page` holds them.
+    code: Vec<Range<usize>>,
     /// As `Page` holds them, in no order.
     html: Vec<Range<usize>>,
     /// As `Page` holds them, in no order.
@@ -353,6 +440,8 @@ struct Inline {
     anchors: usize,
     /// Where the code element open starts, and the count of links read before it.
     code: Option<(usize, usize)>,
+    /// The texts of the heading that a tag opens, as `Heading` holds them.
+    heading: Option<(String, String)>,
 }
 
 impl<'a> Reader<'a> {
@@ -366,6 +455,7 @@ impl<'a> Reader<'a> {
             headings: Vec::new(),
             links: Vec::new(),
             codes: Vec::new(),
+            code: Vec::new(),
             html: Vec::new(),
             tables: Vec::new(),
             paragraphs: Vec::new(),
@@ -385,7 +475,7 @@ impl<'a> Reader<'a> {
         joined.push('\n');
         let source = self.source;
         let resolve = |link: BrokenLinkReference| {
-            let address = source.definitions.get(&label(link.original))?;
+            let address = source.definitions.get(&label(link.original))?.as_ref()?;
             Some(ResolvedReference::new(address.as_str(), ""))
         };
         let mut options = options();
@@ -481,6 +571,7 @@ impl<'a> Reader<'a> {
                     text,
                     described,
                     top,
+                    raw: false,
                 });
                 self.leaves.push(span);
             }
@@ -507,6 +598,7 @@ impl<'a> Reader<'a> {
             }
             NodeValue::CodeBlock(code) => {
                 self.hide(span.clone());
+                self.code.push(span.clone());
                 self.codes.push(Code {
                     offset: span.start,
                     node: (**code).clone(),
@@ -515,19 +607,24 @@ impl<'a> Reader<'a> {
             NodeValue::MathBlock(_) => self.hide(span),
             NodeValue::HtmlBlock(_) => {
                 let html = &self.source.text[span.clone()];
-                for heading in HTML_HEADING.captures_iter(html) {
+                let shown = UNSHOWN.replace_all(html, |unshown: &regex::Captures| {
+                    " ".repeat(unshown[0].len())
+                });
+                for heading in HTML_HEADING.captures_iter(&shown) {
                     let whole = heading.get(0).expect("group 0 is the whole match");
-                    let text = MARKUP.replace_all(&heading[2], "").into_owned();
-                    self.headings.push(Heading {
-                        offset: span.start + whole.start(),
-                        level: heading[1].parse().expect("the pattern takes a digit"),
-                        described: text.clone(),
-                        text,
-                        top: false,
-                    });
+                    let text = heading.get(2).expect("group 2 is in each match");
+                    let text = TAG.replace_all(&html[text.range()], "");
+                    let text = without_entities(&text).into_owned();
+                    self.push_html_heading(span.start + whole.start(), &heading[1], text);
+                }
+                let open = HTML_HEADING.replace_all(&shown, "");
+                if let Some(tag) = HEADING_TAG.captures(&open) {
+                    self.push_html_heading(span.start, &tag[1], char::from(HIDDEN).to_string());
                 }
                 for range in markup(html) {
+                    let tag = &html[range.clone()];
                     let range = span.start + range.start..span.start + range.end;
+                    self.links.extend(tag_link(tag, &range));
                     overwrite(&mut self.visible, range, HIDDEN);
                 }
                 overwrite(&mut self.prose, span.clone(), HIDDEN);
@@ -535,6 +632,18 @@ impl<'a> Reader<'a> {
             }
             _ => {}
         }
+    }
+
+    /// Add the heading of text `text` that a tag at `offset` opens, `level` being its digit.
+    fn push_html_heading(&mut self, offset: usize, level: &str, text: String) {
+        self.headings.push(Heading {
+            offset,
+            level: level.parse().expect("the pattern takes a digit"),
+            described: text.clone(),
+            text,
+            top: false,
+            raw: true,
+        });
     }
 
     /// Return the start of the rows a blank line parts from the table `node` of `text`: the
@@ -564,8 +673,24 @@ impl<'a> Reader<'a> {
     )]
     fn read_inline<'t>(&mut self, node: &'t AstNode<'t>, text: &Text, inline: &mut Inline) {
         let span = self.span(node, text);
-        match &node.data().value {
-            NodeValue::Code(_) | NodeValue::Math(_) => self.hide(span),
+        let value = &node.data().value;
+        if let Some((text, described)) = &mut inline.heading
+            && let Some(written) = text_of(value)
+        {
+            described.push_str(written);
+            if !node
+                .parent()
+                .is_some_and(|parent| matches!(parent.data().value, NodeValue::Image(_)))
+            {
+                text.push_str(written);
+            }
+        }
+        match value {
+            NodeValue::Code(_) => {
+                self.code.push(span.clone());
+                self.hide(span);
+            }
+            NodeValue::Math(_) => self.hide(span),
             NodeValue::HtmlInline(tag) => {
                 self.hide(span.clone());
                 self.read_tag(tag, &span, inline);
@@ -592,6 +717,17 @@ impl<'a> Reader<'a> {
     fn read_tag(&mut self, tag: &str, span: &Range<usize>, inline: &mut Inline) {
         let closing = tag.starts_with("</");
         let name = tag_name(tag);
+        self.links.extend(tag_link(tag, span));
+        let is_heading = matches!(name.as_bytes(), [b'h', b'1'..=b'6']);
+        if is_heading && !closing {
+            self.push_html_heading(span.start, &name[1..], char::from(HIDDEN).to_string());
+            inline.heading = Some(Default::default());
+        } else if is_heading
+            && let Some(texts) = inline.heading.take()
+            && let Some(heading) = self.headings.last_mut()
+        {
+            (heading.text, heading.described) = texts;
+        }
         if name == "a" {
             inline.anchors = if closing {
                 inline.anchors.saturating_sub(1)
@@ -602,6 +738,7 @@ impl<'a> Reader<'a> {
             if !closing {
                 inline.code.get_or_insert((span.end, self.links.len()));
             } else if let Some((start, links)) = inline.code.take() {
+                self.code.push(start..span.start);
                 self.hide(start..span.start);
                 self.links.truncate(links);
             }
@@ -673,6 +810,53 @@ fn tag_name(tag: &str) -> String {
         .collect()
 }
 
+/// Return the link of `tag`, its bytes being `span`: the `href` of an `<a>`, or the `src` of an
+/// image, a sound or a film; `None` for any other markup.
+fn tag_link(tag: &str, span: &Range<usize>) -> Option<Link> {
+    let attribute = match tag_name(tag).as_str() {
+        _ if tag.starts_with("</") => return None,
+        "a" => "href",
+        "audio" | "img" | "source" | "video" => "src",
+        _ => return None,
+    };
+    let captures = ATTRIBUTE
+        .captures_iter(tag)
+        .find(|captures| captures[1].eq_ignore_ascii_case(attribute))?;
+    let address = (2..=4).find_map(|group| captures.get(group))?.as_str();
+    Some(Link {
+        span: span.clone(),
+        address: without_entities(address.trim()).into_owned(),
+        kind: LinkKind::Tag,
+        empty: false,
+    })
+}
+
+/// Return `text` with each character that an entity names, `&amp;` or `&#38;`, in its place.
+pub(super) fn without_entities(text: &str) -> Cow<'_, str> {
+    ENTITY.replace_all(text, |entity: &regex::Captures| {
+        let arena = Arena::new();
+        let root = parse_document(&arena, &entity[0], &Options::default());
+        let text = root.descendants().find_map(|node| {
+            let node = node.data();
+            text_of(&node.value).map(str::to_owned)
+        });
+        text.unwrap_or_else(|| entity[0].to_owned())
+    })
+}
+
+/// Return the text of the inline node `value`, `None` for one that only holds others.
+fn text_of(value: &NodeValue) -> Option<&str> {
+    if let NodeValue::Text(text) = value {
+        Some(text.as_ref())
+    } else if let NodeValue::Code(code) = value {
+        Some(&code.literal)
+    } else if let NodeValue::Math(math) = value {
+        Some(&math.literal)
+    } else {
+        matches!(value, NodeValue::SoftBreak | NodeValue::LineBreak).then_some(" ")
+    }
+}
+
 /// Return whether `markup` ends with the end tag of the element `name`.
 fn ends_with_tag(markup: &str, name: &str) -> bool {
     markup.rfind("</").is_some_and(|start| {
@@ -705,15 +889,7 @@ fn texts_of<'t>(node: &'t AstNode<'t>) -> (String, String) {
             }
         };
         let value = &node.data().value;
-        let written = if let NodeValue::Text(written) = value {
-            written.as_ref()
-        } else if let NodeValue::Code(code) = value {
-            &code.literal
-        } else if let NodeValue::Math(math) = value {
-            &math.literal
-        } else if matches!(value, NodeValue::SoftBreak | NodeValue::LineBreak) {
-            " "
-        } else {
+        let Some(written) = text_of(value) else {
             if matches!(value, NodeValue::Image(_)) {
                 images += 1;
             } else if let NodeValue::HtmlInline(tag) = value {

@@ -1,0 +1,1 @@
+docs/fr/index.md:1:33: link-file: the repository has no file docs/fr/none.md; fix: write the path of a file that exists

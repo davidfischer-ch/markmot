@@ -5,6 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use crate::paths;
+
 /// The folders a walk leaves out: version control, dependencies, build output, and the templates of
 /// GitHub and GitLab, whose issues and merge requests show each line break of a paragraph.
 const SKIPPED: [&str; 7] = [
@@ -16,8 +18,6 @@ const SKIPPED: [&str; 7] = [
     "target",
     "venv",
 ];
-/// The extensions of a page.
-const EXTENSIONS: [&str; 2] = ["md", "markdown"];
 /// The bytes a file holds at most.
 pub(crate) const LIMIT: u64 = 16 << 20;
 
@@ -83,8 +83,8 @@ pub(crate) fn is_skipped(name: &OsStr) -> bool {
 
 /// Return whether `path` has the extension of a page.
 pub(crate) fn is_page(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| EXTENSIONS.iter().any(|known| extension == *known))
+    path.file_name()
+        .is_some_and(|name| paths::is_page(&name.to_string_lossy()))
 }
 
 /// Return the root of the repository that holds `folder`, if there is one.
@@ -120,13 +120,15 @@ pub(crate) fn shown(path: &Path) -> String {
 
 /// Return the text of the regular file at `path`.
 pub(crate) fn read(path: &Path) -> io::Result<String> {
+    let irregular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    // To open a device can be enough to act on it.
+    if !fs::metadata(path)?.is_file() {
+        return Err(irregular());
+    }
     let file = open(path)?;
-    // Read from the open file: the path may name another one by now.
+    // The path may name another file by now.
     if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
+        return Err(irregular());
     }
     read_capped(file)
 }

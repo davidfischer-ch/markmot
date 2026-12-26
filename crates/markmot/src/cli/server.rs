@@ -5,6 +5,10 @@
 //! checked after the last one that waits: a page typed in is checked once for several keys, on its
 //! last text.
 //!
+//! The other pages, which the links lead to, are read from the disk. What is read there is kept
+//! while the text of a page changes, and read again once a page is opened or saved, or once the
+//! editor reports a change of a file.
+//!
 //! The editor sends the whole text of a page at each change. The text here is then the one of the
 //! editor, or it is known to be missing: no edit is computed on another text.
 //!
@@ -24,12 +28,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::config::{Choices, Layout, Layouts};
+use super::disk::Repositories;
 use super::fmt::{describe, kept};
 use super::output::{escaped, warn};
 use super::{FAILURE, SUCCESS, pages};
-use crate::check::check_caught;
 use crate::refusal::panic_message;
-use crate::{Checks, Finding, Flavor, Settings, format_page};
+use crate::{Checks, Finding, format_page};
 use address::{path_of, resolved};
 use edits::{Edit, edits};
 use inbox::Inbox;
@@ -53,8 +57,12 @@ const QUICK_FIX: &str = "quickfix";
 /// The page that describes the checks, at the section that lists them.
 const CHECKS_PAGE: &str =
     "https://github.com/davidfischer-ch/markmot/blob/main/docs/check.md#the-checks";
-/// The files a change of which changes how the pages are formatted and checked.
-const WATCHED: &str = "**/{markmot.toml,pyproject.toml,mkdocs.yml,mkdocs.yaml}";
+/// The files a change of which changes how the pages are formatted and checked: the settings, the
+/// lists of git, and the pages that links lead to.
+const WATCHED: [&str; 2] = [
+    "**/{markmot.toml,pyproject.toml,mkdocs.yml,mkdocs.yaml,.gitignore,.gitmodules}",
+    "**/*.{md,markdown}",
+];
 /// The severity of a warning, as the protocol numbers it.
 const WARNING: u8 = 2;
 /// The way the pages are sent, as the protocol numbers it: their whole text.
@@ -184,17 +192,11 @@ impl Folders {
     ///
     /// The files are read again each time: what is on the disk is always what is used.
     fn layout(&mut self, uri: &str, output: &mut Output) -> Option<Layout> {
-        let folder = match path_of(uri) {
-            Some(path) => pages::folder_of(&resolved(&path)).to_path_buf(),
+        let folder = match place_of(uri) {
+            Some(path) => pages::folder_of(&path).to_path_buf(),
             None => match self.open.iter().find_map(|path| canonical(path)) {
                 Some(folder) => folder,
-                None => {
-                    return Some(Layout {
-                        settings: Settings::default(),
-                        checks: Checks::default(),
-                        flavor: Flavor::default(),
-                    });
-                }
+                None => return Some(Layout::default()),
             },
         };
         match self.read(&folder) {
@@ -237,6 +239,8 @@ struct Server {
     editor: Editor,
     /// The folders and the settings.
     folders: Folders,
+    /// The files that the links lead to, as they were read.
+    repositories: Repositories,
     /// The pages open, by their addresses.
     pages: BTreeMap<String, Page>,
     /// The messages to the editor.
@@ -330,13 +334,14 @@ impl Server {
         }
         let taken = match method {
             "initialized" => {
-                self.watch_settings();
+                self.watch_files();
                 Ok(())
             }
             "textDocument/didOpen" => read(params).map(|open| self.open(open)),
             "textDocument/didChange" => read(params).map(|change| self.change(change)),
             "textDocument/didClose" => read(params).map(|about| self.close(&about)),
-            // In an editor that watches no file, the settings may have changed too.
+            // In an editor that watches no file, the settings and the other pages may have changed
+            // too.
             "textDocument/didSave" | "workspace/didChangeWatchedFiles" => {
                 self.check_again();
                 Ok(())
@@ -388,24 +393,26 @@ impl Server {
         }))
     }
 
-    /// Ask the editor to report a change of a settings file, if it can.
-    fn watch_settings(&mut self) {
+    /// Ask the editor to report a change of the files `WATCHED`, if it can.
+    fn watch_files(&mut self) {
         if !self.editor.watches_files {
             return;
         }
-        let watched = json!({ "watchers": [{ "globPattern": WATCHED }] });
+        let watchers = WATCHED.map(|pattern| json!({ "globPattern": pattern }));
+        let watched = json!({ "watchers": watchers });
         let registration = json!({
-            "id": "settings",
+            "id": "files",
             "method": "workspace/didChangeWatchedFiles",
             "registerOptions": watched,
         });
         let params = json!({ "registrations": [registration] });
         self.output
-            .request("watch-settings", "client/registerCapability", &params);
+            .request("watch-files", "client/registerCapability", &params);
     }
 
-    /// Have every page checked again.
+    /// Have every page checked again, with the files read again.
     fn check_again(&mut self) {
+        self.repositories = Repositories::default();
         for page in self.pages.values_mut() {
             page.is_stale = true;
         }
@@ -430,6 +437,7 @@ impl Server {
             let mut page = Page::default();
             page.replace(Some(document.text), document.version);
             self.pages.insert(document.uri, page);
+            self.repositories = Repositories::default();
         }
     }
 
@@ -481,7 +489,10 @@ impl Server {
         page.is_stale = false;
         let layout = self.folders.layout(uri, &mut self.output);
         let found = match (&page.text, layout) {
-            (Some(text), Some(layout)) => find(text, &layout),
+            (Some(text), Some(layout)) => {
+                let place = place_of(uri);
+                find(text, place.as_deref(), &layout, &mut self.repositories)
+            }
             (_, None) => Ok(Vec::new()),
             (None, Some(_)) => Err("the text of the page could not be read".to_owned()),
         };
@@ -566,6 +577,7 @@ impl Server {
         let Some(layout) = self.folders.layout(uri, &mut self.output) else {
             return json!([]);
         };
+        let path = place_of(uri);
         let deadline = Instant::now() + PATIENCE;
         let spans = spans(text, &page.findings, self.editor.encoding);
         // Each comment, with the mistakes it is offered for.
@@ -574,7 +586,8 @@ impl Server {
             if !span.touches(params.range) || Instant::now() > deadline {
                 continue;
             }
-            let find = |text: &str| find(text, &layout).ok();
+            let find =
+                |text: &str| find(text, path.as_deref(), &layout, &mut self.repositories).ok();
             let found = leave_out::comment(text, finding, &page.findings, &layout, find);
             let Some(comment) = found else {
                 continue;
@@ -616,13 +629,20 @@ impl Server {
     }
 }
 
-/// Return the mistakes of the page `text`, checked with `layout`, or why it cannot be checked.
+/// Return the mistakes of the page `text`, checked with `layout`, or why it cannot be checked. Its
+/// links to files are checked in `repositories` when `path`, a path without a link, is where it is.
 /// Every check of the server goes through here.
-fn find(text: &str, layout: &Layout) -> Result<Vec<Finding>, String> {
+fn find(
+    text: &str,
+    path: Option<&Path>,
+    layout: &Layout,
+    repositories: &mut Repositories,
+) -> Result<Vec<Finding>, String> {
     if text.len() as u64 > pages::LIMIT {
         return Err(too_long());
     }
-    check_caught(text, &layout.checks, &layout.flavor)
+    repositories
+        .check(path, text, layout)
         .map_err(|message| format!("stopped on a panic: {message}"))
 }
 
@@ -657,7 +677,7 @@ fn holds_conflict(text: &str, layout: &Layout) -> bool {
         "comment-unclosed",
     ];
     // A page that cannot be checked is not known to be free of one.
-    find(text, &layout).map_or(true, |findings| {
+    find(text, None, &layout, &mut Repositories::default()).map_or(true, |findings| {
         findings
             .iter()
             .any(|finding| signs.contains(&finding.check.name))
@@ -668,6 +688,11 @@ fn holds_conflict(text: &str, layout: &Layout) -> bool {
 fn read<T: DeserializeOwned>(params: Value) -> Result<T, Failure> {
     serde_json::from_value(params)
         .map_err(|error| Failure::new(wire::INVALID_PARAMS, error.to_string()))
+}
+
+/// Return the path of the page `uri`, links followed, `None` for a page that has none.
+fn place_of(uri: &str) -> Option<PathBuf> {
+    path_of(uri).map(|path| resolved(&path))
 }
 
 /// Return the path of the folder `path`, links followed, `None` when it does not exist.

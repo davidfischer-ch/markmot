@@ -3,12 +3,14 @@
 
 #![expect(clippy::unwrap_used, reason = "a failed step of a test is a panic")]
 
+use std::fmt::Write as _;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use markmot::{
-    Bullet, CHECKS, Checks, Flavor, HeadingGap, LineWidth, Refusal, Settings, check, format,
+    Bullet, CHECKS, Checks, Files, Flavor, HeadingGap, LineWidth, Refusal, Repository, Settings,
+    check, format,
 };
 
 /// The pieces a random page is made of: what opens, closes or continues a block or an inline span
@@ -67,6 +69,201 @@ fn random_settings(state: &mut u64) -> Settings {
         .with_blank_lines_before_heading(*pick(&[HeadingGap::One, HeadingGap::Two], state))
 }
 
+/// The pages of one folder, all with the same text, and how many times one is read.
+struct Folder {
+    /// How many pages it has.
+    pages: usize,
+    /// Their text.
+    text: String,
+    /// How many times a page is read.
+    reads: usize,
+    /// How many times a folder is read.
+    listings: usize,
+}
+
+impl Files for &mut Folder {
+    fn names(&mut self, folder: &str) -> Option<Vec<String>> {
+        self.listings += 1;
+        let names = (0..self.pages).map(|page| format!("{page}.md"));
+        folder.is_empty().then(|| names.collect())
+    }
+
+    fn text(&mut self, _path: &str) -> Option<String> {
+        self.reads += 1;
+        Some(self.text.clone())
+    }
+
+    fn flavor(&mut self, _path: &str) -> Option<Flavor> {
+        Some(Flavor::default())
+    }
+}
+
+/// A folder, a page and the settings of git are read once, however many links lead there.
+#[test]
+fn the_links_between_many_pages_are_checked_quickly() {
+    const PAGES: usize = 5_000;
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut folder = Folder {
+            pages: PAGES,
+            text: "# A\n".to_owned(),
+            reads: 0,
+            listings: 0,
+        };
+        let mut repository = Repository::new(&mut folder);
+        let mut found = 0;
+        for page in 0..PAGES {
+            let mut links = String::new();
+            for step in 1..=20 {
+                let next = (page + step) % PAGES;
+                writeln!(links, "[a]({next}.md#a) [b](none-{step}.md)").unwrap();
+            }
+            let path = format!("{page}.md");
+            let findings = repository.check(&path, &links, &Checks::default(), &Flavor::default());
+            found += findings.len();
+        }
+        let _ = sender.send((found, folder.reads, folder.listings));
+    });
+    let result = receiver.recv_timeout(Duration::from_secs(60));
+    assert_eq!(result, Ok((PAGES * 20, PAGES, 2)));
+}
+
+/// Return the count of mistakes in `text`, the page `docs/a.md` of a repository of `files` with the
+/// folders `folders` in `docs`, and how many folders the run lists.
+fn found_among(folders: &[String], files: &[(&str, &str)], text: &str) -> (usize, usize) {
+    struct Tree<'a> {
+        folders: &'a [String],
+        files: &'a [(&'a str, &'a str)],
+        listings: usize,
+    }
+    impl Files for &mut Tree<'_> {
+        fn names(&mut self, folder: &str) -> Option<Vec<String>> {
+            self.listings += 1;
+            match folder {
+                "" => {
+                    let files = self.files.iter().map(|(name, _)| (*name).to_owned());
+                    Some(files.chain(["docs".to_owned()]).collect())
+                }
+                "docs" => Some(self.folders.to_vec()),
+                _ => Some(Vec::new()),
+            }
+        }
+        fn text(&mut self, path: &str) -> Option<String> {
+            let file = self.files.iter().find(|(name, _)| *name == path);
+            file.map(|(_, text)| (*text).to_owned())
+        }
+        fn flavor(&mut self, _path: &str) -> Option<Flavor> {
+            None
+        }
+    }
+    let flavor = Flavor::from_mkdocs("plugins: [i18n]\n").unwrap();
+    let mut tree = Tree {
+        folders,
+        files,
+        listings: 0,
+    };
+    let found = Repository::new(&mut tree)
+        .check("docs/a.md", text, &Checks::default(), &flavor)
+        .len();
+    (found, tree.listings)
+}
+
+#[test]
+fn a_site_of_many_folders_lists_few_of_them() {
+    let letters = || ('a'..='z').map(String::from);
+    let two = || letters().flat_map(|first| letters().map(move |last| first.clone() + &last));
+    let links: String = (0..3_000).fold(String::new(), |links, link| {
+        links + &format!("[a](none-{link}.md)\n")
+    });
+    // Other folders are no languages, and too many languages are none.
+    let others: Vec<String> = two().map(|name| format!("folder-{name}")).collect();
+    let (found, listings) = found_among(&others, &[], &links);
+    assert_eq!(found, 3_000);
+    assert!(listings < 10, "{listings}");
+    let (found, listings) = found_among(&two().collect::<Vec<_>>(), &[], &links);
+    assert_eq!(found, 0);
+    assert!(listings < 10, "{listings}");
+}
+
+/// The time is about 1 s, and was minutes when each folder of a path was read alone.
+#[test]
+fn long_lists_of_git_end_quickly() {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let list = "**/x*a*b*c?d*\n".repeat((1 << 16) / 14);
+        let files = [(".gitignore", list.as_str())];
+        let link = |folders: usize, page: usize| {
+            let folders = "xa/".repeat(folders);
+            format!("[a]({folders}{page}.md)\n")
+        };
+        let short: String = (0..100).map(|page| link(3, page)).collect();
+        let short = found_among(&[], &files, &short).0;
+        let long = found_among(&[], &files, &link(333, 1)).0;
+        let _ = sender.send((short, long));
+    });
+    // A path of too many folders cannot be told.
+    let result = receiver.recv_timeout(Duration::from_secs(20));
+    assert_eq!(result, Ok((100, 0)));
+}
+
+#[test]
+fn many_languages_end_quickly() {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let languages = ('a'..='j').flat_map(|first| ('a'..='j').map(move |last| (first, last)));
+        let languages = languages.map(|(first, last)| format!("{first}{last}"));
+        let languages: Vec<String> = languages.collect();
+        let mut links = String::new();
+        for link in 0..3_000 {
+            writeln!(links, "[a](none-{link}.md)").unwrap();
+        }
+        let _ = sender.send(found_among(&languages, &[], &links).0);
+    });
+    let result = receiver.recv_timeout(Duration::from_secs(20));
+    assert_eq!(result, Ok(3_000));
+}
+
+#[test]
+fn many_submodules_and_long_paths_end_quickly() {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut modules = String::new();
+        for module in 0..100_000 {
+            writeln!(modules, "path = libs/{module}").unwrap();
+        }
+        let mut links = String::new();
+        for link in 0..20_000 {
+            writeln!(links, "[a](none-{link}.md)").unwrap();
+        }
+        let files = [(".gitmodules", modules.as_str())];
+        let many = found_among(&[], &files, &links).0;
+        let long = found_among(&[], &[], &format!("[a]({}a.md)\n", "x/".repeat(80_000))).0;
+        let deep = format!("[a]({}a.md)\n", "x/".repeat(2_000)).repeat(1_000);
+        let deep = found_among(&[], &[(".gitignore", "*.log\n")], &deep).0;
+        let _ = sender.send((many, long, deep));
+    });
+    let result = receiver.recv_timeout(Duration::from_secs(60));
+    assert_eq!(result, Ok((20_000, 0, 0)));
+}
+
+#[test]
+fn many_tables_of_contents_end_quickly() {
+    let list = "* [A](#a)\n* [B](#b)\n* [A](#a)\n\n---\n\n";
+    ends_quickly("in a row", list.repeat(20_000));
+    let text = format!(
+        "{}{}",
+        list.repeat(10_000),
+        "# A\n\n## B\n\n### C\n\n".repeat(10_000)
+    );
+    ends_quickly("above many headings", text);
+    let text = format!(
+        "# {}\n\n{}",
+        "a ".repeat(100_000),
+        "=== \"T\"\n\n".repeat(20_000)
+    );
+    ends_quickly("tabs under a long heading", text);
+}
+
 #[test]
 fn a_random_page_is_formatted_or_refused_without_a_panic() {
     let pages =
@@ -84,7 +281,16 @@ fn a_random_page_is_formatted_or_refused_without_a_panic() {
                 panic!("page {page}: {message}\n{text:?}");
             }
             let lines = text.split(['\r', '\n']).count();
-            for finding in check(&text, &checks, flavor) {
+            let mut folder = Folder {
+                pages: 3,
+                text: text.clone(),
+                reads: 0,
+                listings: 0,
+            };
+            let mut repository = Repository::new(&mut folder);
+            let mut found = check(&text, &checks, flavor);
+            found.extend(repository.check("docs/a.md", &text, &checks, flavor));
+            for finding in found {
                 let place = (finding.line, finding.column);
                 let within = (1..=lines).contains(&place.0) && place.1 <= text.chars().count() + 1;
                 assert!(within, "page {page}: {place:?}\n{text:?}");

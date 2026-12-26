@@ -112,6 +112,10 @@ A case of `markmot check` is a folder in `crates/markmot/tests/fixtures/check/`:
 | `enable.txt`   | The checks that are off by default, one on each line   |
 | `mkdocs.yml`   | Only if the case needs one                             |
 
+A case that needs several files is a folder in `crates/markmot/tests/fixtures/repository/`.
+It is a small repository: the test checks all its pages and its `mkdocs.yml`. `expected.txt` holds
+what markmot should print for all of them.
+
 A false alarm is worse than a missed mistake. When you change a check, add a page that looks wrong
 and is not. Its name ends with `-kept`.
 

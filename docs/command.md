@@ -2,7 +2,8 @@
 
 This page is about `markmot fmt`. [`markmot hook`](#markmot-hook) and
 [`markmot server`](#markmot-server) are at the end. [Find mistakes](check.md) covers
-`markmot check`, which reads the same files and the same settings.
+`markmot check`, which reads the same files and the same settings. `markmot check` also reads the
+pages that your links lead to. It reads `.gitignore` to know which missing files a build may make.
 
 
 ## Exit codes
@@ -23,7 +24,7 @@ When one file cannot be read, markmot reports it and formats the others.
 
 * In a folder: the `.md` and `.markdown` files, and those of its subfolders.
 * Symbolic links inside a folder are not followed.
-* `.gitignore` is not read.
+* A page that `.gitignore` names is formatted too.
 * `.git`, `.github`, `.gitlab`, `.venv`, `venv`, `node_modules` and `target` are skipped.
 
 A file or a folder you name yourself is always formatted, even one of these. pre-commit names each
@@ -63,6 +64,10 @@ It uses two things:
 * **the extensions**: `admonition`, `pymdownx.details`, `pymdownx.tabbed` and `md_in_html`;
 * **the settings of mkdocs-macros**: its delimiters, and which pages it renders.
 
+`markmot check` also reads the folder of the pages, the folder of the theme (`custom_dir`),
+`exclude_docs`, `draft_docs`, `validation.absolute_links`, the menu, and the names of the plugins
+and of the hooks. It runs none of them.
+
 Without a `mkdocs.yml`, markmot allows all four extensions and uses the default Jinja delimiters.
 
 | A `{{`, `{%` or `{#` that Jinja cannot read | What markmot does             |
@@ -96,6 +101,9 @@ the settings of each tool. The command takes no argument: it reads the JSON that
 the standard input.
 
 It formats the page as `markmot fmt` does, then looks for mistakes as `markmot check` does.
+To check anchors, it also reads the pages that the links lead to. It does not check the menu of the
+site.
+
 The JSON is enough to recognize the tool, and the command answers in the way that this tool reads:
 
 | Tool        | Event           | When a mistake is left                                   |

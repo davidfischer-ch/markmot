@@ -16,7 +16,8 @@ use clap::Args;
 use serde::Deserialize;
 use toml::{Spanned, Value};
 
-use super::pages;
+use super::{disk, pages};
+use crate::flavor::SITE_FILES;
 use crate::{
     BYTE_ORDER_MARK, Bullet, Check, Checks, Flavor, HeadingGap, LineWidth, SettingError, Settings,
     SiteConfig, SiteError, UnknownCheck,
@@ -26,8 +27,6 @@ use crate::{
 const OWN_FILE: &str = "markmot.toml";
 /// The file holding settings under `[tool.markmot]`.
 const PYTHON_FILE: &str = "pyproject.toml";
-/// The files a site's extensions are read from, the first one found in a folder.
-const SITE_FILES: [&str; 2] = ["mkdocs.yml", "mkdocs.yaml"];
 /// The files a `mkdocs.yml` inherits from at most, one through the other.
 const MAX_INHERITED: usize = 10;
 
@@ -150,7 +149,7 @@ impl fmt::Display for Broken {
 }
 
 /// What the pages of a folder are formatted and checked with.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Layout {
     /// The settings of the formatter.
     pub(crate) settings: Settings,
@@ -158,6 +157,20 @@ pub(crate) struct Layout {
     pub(crate) checks: Checks,
     /// How the pages are read.
     pub(crate) flavor: Flavor,
+    /// The folder the links of the pages do not leave: the root of the repository, or the last
+    /// folder searched without one.
+    pub(crate) root: PathBuf,
+    /// The site the pages are part of.
+    pub(crate) site: Option<Place>,
+}
+
+/// Where a site is, links followed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Place {
+    /// Its `mkdocs.yml`.
+    pub(crate) file: PathBuf,
+    /// The folder of its pages.
+    pub(crate) pages: PathBuf,
 }
 
 /// What a settings file gives.
@@ -174,11 +187,14 @@ struct Given {
 struct Site {
     /// How it reads its pages.
     flavor: Flavor,
-    /// The folder of its pages, links followed.
-    pages: PathBuf,
+    /// Where it is.
+    place: Place,
+    /// The folder its file was found in.
+    folder: PathBuf,
 }
 
 /// The settings and the flavors of the folders of a run, each file read once.
+#[derive(Debug)]
 pub(crate) struct Layouts {
     /// The settings of the command line.
     choices: Choices,
@@ -229,17 +245,32 @@ impl Layouts {
         let given = nearest(&mut self.settings, folder, Some(top), given_in)?;
         let site = nearest(&mut self.sites, folder, repository, site_in)?;
         let given = given.unwrap_or_default();
-        let flavor = site.map_or_else(Flavor::default, |site| {
-            if folder.starts_with(&site.pages) {
-                site.flavor
-            } else {
-                site.flavor.outside_site()
+        let mut root = top;
+        let (mut flavor, mut place) = (Flavor::default(), None);
+        if let Some(site) = &site {
+            // Outside a repository, the site may be above the last folder searched.
+            if root.starts_with(&site.folder) {
+                root = &site.folder;
             }
-        });
+            flavor = site.flavor.clone();
+            if is_part_of_another(&mut self.sites, &site.folder, repository) {
+                flavor = flavor.inside_another_site();
+            }
+            if let Some(folder) = disk::within(root, &site.folder) {
+                flavor = flavor.in_folder(&folder);
+            }
+            if folder.starts_with(&site.place.pages) {
+                place = Some(site.place.clone());
+            } else {
+                flavor = flavor.outside_site();
+            }
+        }
         Ok(Layout {
             settings: self.choices.over(given.choices.over(Settings::default())),
             checks: given.checks,
             flavor,
+            root: root.to_path_buf(),
+            site: place,
         })
     }
 }
@@ -264,6 +295,22 @@ fn nearest<T: Clone>(
         }
     }
     Ok(None)
+}
+
+/// Return whether a site above the one of `folder`, in `repository`, may take it in: one with a
+/// plugin that may make pages, or whose file is wrong. Keep the sites read in `sites`.
+fn is_part_of_another(sites: &mut Read<Site>, folder: &Path, repository: Option<&Path>) -> bool {
+    let mut folders = folder
+        .ancestors()
+        .take_while(|above| repository.is_none_or(|top| above.starts_with(top)))
+        .skip(1);
+    folders.any(|above| match nearest(sites, above, repository, site_in) {
+        Ok(site) => {
+            let site = site.and_then(|site| site.flavor.site);
+            site.is_some_and(|site| site.files.makes_pages())
+        }
+        Err(_) => true,
+    })
 }
 
 /// Return the settings a file of `folder` gives, searched up to `top`.
@@ -373,7 +420,7 @@ fn site_in(folder: &Path, top: Option<&Path>) -> Result<Option<Site>, Broken> {
             continue;
         };
         let config = SiteConfig::parse(&text).map_err(|error| Broken::site(&path, &error))?;
-        let config = inherited(config, &path, resolved, top)?;
+        let config = inherited(config, &path, resolved.clone(), top)?;
         let pages = config
             .docs_dir()
             .map_or_else(|| folder.to_path_buf(), |pages| beside(&path, pages));
@@ -382,7 +429,11 @@ fn site_in(folder: &Path, top: Option<&Path>) -> Result<Option<Site>, Broken> {
             .map_err(|error| Broken::site(&path, &error))?;
         return Ok(Some(Site {
             flavor,
-            pages: fs::canonicalize(&pages).unwrap_or(pages),
+            place: Place {
+                file: resolved,
+                pages: fs::canonicalize(&pages).unwrap_or(pages),
+            },
+            folder: folder.to_path_buf(),
         }));
     }
     Ok(None)

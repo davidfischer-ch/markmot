@@ -1,0 +1,3 @@
+site_name: The boat
+plugins: [blog]
+nav: [index.md, blog/index.md, none.md]

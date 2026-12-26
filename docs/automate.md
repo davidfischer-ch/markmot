@@ -108,6 +108,10 @@ Correct the mistakes in the text you have just written, and leave the others:
 ```
 
 * The lines are those of `markmot check`. [Find mistakes](check.md) lists the checks.
+  Broken links to other files of the project are among them.
+* When a link leads to a missing file, the message ends with this line:
+  `If you are about to create a missing file, keep its link.` An agent often writes a link before
+  the page it leads to.
 * The message shows 20 mistakes at most. It then gives the command that prints them all.
 * When nothing is wrong, the agent reads nothing.
 * Each line has 300 characters at most. A longer one is cut, and `…` shows where.

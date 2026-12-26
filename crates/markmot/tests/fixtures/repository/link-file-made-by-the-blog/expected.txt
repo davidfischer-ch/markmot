@@ -1,0 +1,2 @@
+docs/index.md:1:46: link-file: the repository has no file docs/none.md; fix: write the path of a file that exists
+mkdocs.yml:3:32: nav-page: the menu names a page that does not exist, docs/none.md; fix: write the path of a page that exists, or delete the entry

@@ -1,0 +1,5 @@
+README.md:1:53: link-anchor: no heading of docs/times.md has the anchor #autumn; fix: write the anchor of a heading of docs/times.md, or docs/times.md alone
+README.md:2:1: link-anchor: no heading of docs/times.md has the anchor #late_boats; fix: write docs/times.md#late-boats
+README.md:3:25: link-anchor: no heading of README.md has the anchor #none; fix: write the anchor of a heading of README.md, or README.md alone
+README.md:3:45: link-anchor: no heading of docs/times.md has the anchor #none; fix: write the anchor of a heading of docs/times.md, or docs/times.md alone
+docs/open.md:3:1: fence-unclosed: the code block is never closed; fix: write ``` alone on a line where the code ends, indented as the opening one

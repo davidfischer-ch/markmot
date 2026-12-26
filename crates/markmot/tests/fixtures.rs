@@ -6,6 +6,9 @@
 //!
 //! In `tests/fixtures/check/<case>/`, `expected.txt` holds the lines `markmot check input.md`
 //! prints, `enable.txt` the checks it turns on, one a line, when there is one.
+//!
+//! `tests/fixtures/repository/<case>/` is a repository of its own: `expected.txt` holds the lines
+//! `markmot check` prints for all its pages and for its `mkdocs.yml`.
 
 #![expect(clippy::unwrap_used, reason = "a failed step of a test is a panic")]
 
@@ -15,12 +18,17 @@ use std::path::{Path, PathBuf};
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use markmot::{
-    Bullet, Checks, Flavor, HeadingGap, LineWidth, Refusal, Settings, check, compare, format,
+    Bullet, Checks, Files, Flavor, HeadingGap, LineWidth, Refusal, Repository, Settings,
+    SiteConfig, check, compare, format,
 };
 use similar::TextDiff;
 
 /// The kind whose cases are checked, not formatted.
 const CHECKED: &str = "check";
+/// The kind whose cases are repositories.
+const REPOSITORY: &str = "repository";
+/// The file of a site.
+const SITE: &str = "mkdocs.yml";
 
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -29,9 +37,15 @@ fn main() {
         let name = case.strip_prefix(&root).unwrap().display().to_string();
         trials.push(Trial::test(name, move || finds_what_is_expected(&case)));
     }
+    for case in folders(&root.join(REPOSITORY)) {
+        let name = case.strip_prefix(&root).unwrap().display().to_string();
+        trials.push(Trial::test(name, move || {
+            finds_what_is_expected_in_a_repository(&case)
+        }));
+    }
     let formatted = folders(&root)
         .into_iter()
-        .filter(|kind| !kind.ends_with(CHECKED));
+        .filter(|kind| !kind.ends_with(CHECKED) && !kind.ends_with(REPOSITORY));
     for case in formatted.flat_map(|kind| folders(&kind)) {
         let name = case.strip_prefix(&root).unwrap().display().to_string();
         let page = case.clone();
@@ -117,6 +131,79 @@ fn finds_what_is_expected(case: &Path) -> Result<(), Failed> {
         .map(|finding| format!("input.md:{finding}\n"))
         .collect();
     same_text(&expected, &lines.concat())
+}
+
+/// The files of a case that is a repository.
+struct Case(PathBuf);
+
+impl Files for Case {
+    fn names(&mut self, folder: &str) -> Option<Vec<String>> {
+        let entries = fs::read_dir(self.0.join(folder)).ok()?;
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        // No fixture can hold a folder of this name.
+        let git = folder.is_empty().then(|| ".git".to_owned());
+        Some(names.chain(git).collect())
+    }
+
+    fn text(&mut self, path: &str) -> Option<String> {
+        fs::read_to_string(self.0.join(path)).ok()
+    }
+
+    fn flavor(&mut self, path: &str) -> Option<Flavor> {
+        let Some(text) = self.text(SITE) else {
+            return Some(Flavor::default());
+        };
+        let config = SiteConfig::parse(&text).ok()?;
+        let flavor = config.flavor().ok()?;
+        Some(if Path::new(path).starts_with(config.docs_dir()?) {
+            flavor
+        } else {
+            flavor.outside_site()
+        })
+    }
+}
+
+impl Case {
+    /// Add to `found` the pages in `folder` and in its folders.
+    fn pages(&mut self, folder: &str, found: &mut Vec<String>) {
+        for name in self.names(folder).unwrap_or_default() {
+            let path = match folder {
+                "" => name,
+                _ => format!("{folder}/{name}"),
+            };
+            if Path::new(&path).extension().is_some_and(|end| end == "md") {
+                found.push(path);
+            } else {
+                self.pages(&path, found);
+            }
+        }
+    }
+}
+
+/// Check that what the checks find in the pages of the repository `case` is what it expects.
+fn finds_what_is_expected_in_a_repository(case: &Path) -> Result<(), Failed> {
+    let mut files = Case(case.to_path_buf());
+    let mut paths = Vec::new();
+    files.pages("", &mut paths);
+    let checks = Checks::default().disable("image-description")?;
+    let mut repository = Repository::new(Case(case.to_path_buf()));
+    let mut lines = Vec::new();
+    for path in paths {
+        let text = files.text(&path).unwrap();
+        let flavor = files.flavor(&path).unwrap();
+        let found = repository.check(&path, &text, &checks, &flavor);
+        lines.push((path, found));
+    }
+    if let Some(text) = files.text(SITE) {
+        let found = repository.check_site(&text, &checks, &Flavor::from_mkdocs(&text)?);
+        lines.push((SITE.to_owned(), found));
+    }
+    lines.sort_by(|(one, _), (other, _)| one.cmp(other));
+    let lines: String = lines
+        .iter()
+        .flat_map(|(path, found)| found.iter().map(move |found| format!("{path}:{found}\n")))
+        .collect();
+    same_text(&fs::read_to_string(case.join("expected.txt"))?, &lines)
 }
 
 /// Check that a case's input formats to its expected page, which stays as it is formatted again.

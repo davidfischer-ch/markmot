@@ -1,0 +1,4 @@
+exclude_docs: |
+  /parts/
+  !/parts/shown.md
+draft_docs: draft.md

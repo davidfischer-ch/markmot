@@ -1,0 +1,13 @@
+site_name: The boat
+nav:
+  - Home: index.md
+  - Guide:
+      - guide/Tickets.md
+      - 'Prices': "guide/prices.md"
+  # markmot-ignore nav-page
+  - later.md
+  - soon.md  # markmot-ignore MD074
+  - Shop: https://example.org/shop.md
+  - Code: /code.md
+  - API: api/
+  - All: guide/*.md

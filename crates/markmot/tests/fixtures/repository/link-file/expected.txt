@@ -1,0 +1,9 @@
+README.md:3:38: link-file: the repository has no file docs/prices.md; fix: write the path of a file that exists
+README.md:3:71: link-file: the repository has no file docs/map.pdf; fix: write the path of a file that exists
+README.md:4:5: link-file: the repository has no file or folder plans; fix: write the path of a file that exists
+README.md:4:27: link-file: the repository has no file or folder LICENSE; fix: write the path of a file that exists
+README.md:4:54: link-file: the repository has no file docs/harbour.png; fix: write the path of a file that exists
+README.md:6:1: link-file: the repository has no file docs/castle.png; fix: write the path of a file that exists
+README.md:8:5: link-file: the repository has no file www.example.org; fix: write https://www.example.org
+README.md:8:33: link-file: the repository has no file docs/shop.md; fix: write the path of a file that exists
+docs/times.md:3:41: link-file: the repository has no file START.md; fix: write the path of a file that exists

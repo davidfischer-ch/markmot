@@ -26,11 +26,17 @@ pub(super) fn print(text: &str) -> Result<(), String> {
     write(text).map_err(|error| unwritten(&error))
 }
 
-/// Return `text`, a name or a message, its control characters escaped: a terminal would obey them.
+/// Return whether a terminal obeys `character` instead of showing it: a control character, or a
+/// mark that turns the direction of the text.
+pub(super) fn is_obeyed(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Return `text`, a name or a message, the characters a terminal would obey escaped.
 pub(super) fn escaped(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
-        if character.is_control() {
+        if is_obeyed(character) {
             escaped.extend(character.escape_default());
         } else {
             escaped.push(character);

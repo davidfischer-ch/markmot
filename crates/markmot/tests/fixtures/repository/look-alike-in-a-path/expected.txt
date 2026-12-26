@@ -1,0 +1,2 @@
+README.md:1:1: link-file: the repository has no file docs/а.md; fix: write the path of a file that exists
+README.md:1:34: look-alike: the address has the Cyrillic letter о (U+043E), which looks like the Latin o; fix: write the Latin o, or copy the address again from a page you trust

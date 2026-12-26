@@ -1,0 +1,5 @@
+site_name: The boat
+plugins: [search, monorepo]
+nav:
+  - Home: index.md
+  - API: api.md

@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::Report;
-use super::anchors::Anchors;
 use super::catalog::Id;
 use super::page::{LinkKind, Page};
 use super::source::{is_within, label};
@@ -88,13 +87,17 @@ impl Settings {
 pub(super) fn check(page: &Page, report: &mut Report) {
     links(page, report);
     reversed(page, report);
-    let whole = 0..page.source.text.len();
-    if !report.reads_whole_page() || page.source.injects(whole) {
+    if !report.reads_whole_page() || page.is_open() {
         // What the page defines is not known.
         return;
     }
     anchors(page, report);
-    if page.flavor.site.is_none_or(|site| !site.defines_elsewhere) {
+    if page
+        .flavor
+        .site
+        .as_ref()
+        .is_none_or(|site| !site.defines_elsewhere)
+    {
         references(page, report);
         footnotes(page, report);
     }
@@ -136,7 +139,11 @@ fn links(page: &Page, report: &mut Report) {
                     "write it between < and >, or as [text](address)",
                 );
             }
-            LinkKind::Image | LinkKind::Text | LinkKind::Address | LinkKind::Bare => {}
+            LinkKind::Image
+            | LinkKind::Text
+            | LinkKind::Address
+            | LinkKind::Bare
+            | LinkKind::Tag => {}
         }
     }
 }
@@ -233,16 +240,17 @@ fn footnotes(page: &Page, report: &mut Report) {
 
 /// Check that the page has the anchor each link to itself leads to.
 fn anchors(page: &Page, report: &mut Report) {
-    let mut known: Option<Anchors> = None;
     for link in &page.links {
         let Some(anchor) = link.address.strip_prefix('#') else {
             continue;
         };
-        if link.kind != LinkKind::Text || page.holds_jinja(link.span.clone()) {
+        if !matches!(link.kind, LinkKind::Text | LinkKind::Tag)
+            || page.holds_jinja(link.span.clone())
+        {
             continue;
         }
-        let known = known.get_or_insert_with(|| Anchors::of(page));
-        if known.holds(anchor) {
+        let known = page.anchors();
+        if known.holds(anchor, page.flavor.site.is_some()) {
             continue;
         }
         let fix = known.closest(anchor).map_or_else(

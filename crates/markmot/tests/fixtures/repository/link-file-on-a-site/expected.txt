@@ -1,0 +1,5 @@
+README.md:1:27: link-file: the repository has no file docs/none.md; fix: write the path of a file that exists
+docs/guide/tickets.md:1:1: link-file: the repository has no file docs/guide/harbour.png; fix: write the path of a file that exists
+docs/guide/tickets.md:1:47: link-file: the repository has no file docs/harbour.png; fix: write the path of a file that exists
+docs/index.md:1:23: link-file: the repository has no file docs/guide/ticket.md; fix: write the path of a file that exists
+docs/index.md:1:44: link-file: the repository has no file docs/guide/ticket.md; fix: write the path of a file that exists

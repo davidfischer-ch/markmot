@@ -1,0 +1,2 @@
+site_name: "{{ boat }}"
+nav: [index.md, times.md]

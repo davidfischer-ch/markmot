@@ -1,0 +1,2 @@
+docs/index.md:1:18: link-anchor: no heading of docs/a.md has the anchor #Summer; fix: write a.md#summer
+docs/index.md:1:35: link-anchor: no heading of docs/a.md has the anchor #winter; fix: write the anchor of a heading of docs/a.md, or a.md alone

@@ -1,0 +1,4 @@
+nav:
+  - Home: index.md
+  - Other: !ENV [HOME_PAGE, gone.md]
+  - Both: !OTHER {a: gone.md}

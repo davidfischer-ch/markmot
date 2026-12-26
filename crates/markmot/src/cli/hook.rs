@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 
 use super::check::line;
 use super::config::{Choices, Layout, Layouts};
+use super::disk::Repositories;
 use super::fmt::{describe, overtaken};
 use super::output::{counted, cut, escaped, warn};
 use super::replace::{Outcome, replace_resolved};
 use super::{FAILURE, pages};
-use crate::check::check_caught;
 use crate::{Finding, Refusal, format_page};
 use call::Call;
 
@@ -22,6 +22,9 @@ const SHOWN: usize = 20;
 /// What the agent reads above the mistakes.
 const CORRECT: &str =
     "Correct the mistakes in the text you have just written, and leave the others:";
+/// What the agent reads below the mistakes when one of them is a link to a missing file: it often
+/// writes a link before the page the link leads to.
+const TO_CREATE: &str = "If you are about to create a missing file, keep its link.";
 /// What the agent reads above the errors.
 const FAILED: &str = "markmot could not format or check a page. If your edit is the cause, \
                       correct it. If not, report this error to the user:";
@@ -36,7 +39,7 @@ const ATTEMPTS: usize = 2;
 #[derive(Debug, Default)]
 struct Report {
     /// The mistakes the author of the text can correct, a line for each.
-    mistakes: Vec<String>,
+    mistakes: Vec<Mistake>,
     /// The pages that have some.
     pages: Vec<PathBuf>,
     /// The pages that could not be read or written, and the settings that are wrong, a line for
@@ -44,6 +47,15 @@ struct Report {
     errors: Vec<String>,
     /// The pages treated, links followed.
     seen: Vec<PathBuf>,
+}
+
+/// A mistake as the agent reads it.
+#[derive(Debug)]
+struct Mistake {
+    /// Its line.
+    line: String,
+    /// Whether it is a link to a missing file.
+    is_missing_file: bool,
 }
 
 impl Report {
@@ -58,9 +70,10 @@ impl Report {
     /// Return what the agent reads, `None` when there is nothing to report.
     fn message(&self) -> Option<String> {
         let mut lines = Vec::new();
+        let shown = &self.mistakes[..self.mistakes.len().min(SHOWN)];
         if !self.mistakes.is_empty() {
             lines.push(CORRECT.to_owned());
-            lines.extend(self.mistakes.iter().take(SHOWN).cloned());
+            lines.extend(shown.iter().map(|mistake| mistake.line.clone()));
         }
         let others = self.mistakes.len().saturating_sub(SHOWN);
         if others > 0 {
@@ -70,6 +83,9 @@ impl Report {
                 counted(others, "more mistake"),
                 paths.join(" ")
             ));
+        }
+        if shown.iter().any(|mistake| mistake.is_missing_file) {
+            lines.push(TO_CREATE.to_owned());
         }
         if !self.errors.is_empty() {
             lines.push(FAILED.to_owned());
@@ -94,8 +110,9 @@ pub(crate) fn run() -> u8 {
     };
     let mut report = Report::default();
     let roots = roots(&call.folders);
+    let mut repositories = Repositories::default();
     for path in call.pages.iter().filter(|path| pages::is_page(path)) {
-        if let Err(error) = treat(path, &roots, &mut report) {
+        if let Err(error) = treat(path, &roots, &mut repositories, &mut report) {
             report.add_error(&error);
         }
     }
@@ -127,7 +144,12 @@ fn root_of<'a>(page: &Path, roots: &'a [PathBuf]) -> Option<&'a PathBuf> {
 
 /// Format the page at `path`, then add its mistakes to `report`. A page outside `roots`, one that is
 /// already in `report`, or one that does not exist any more, is left alone.
-fn treat(path: &Path, roots: &[PathBuf], report: &mut Report) -> Result<(), String> {
+fn treat(
+    path: &Path,
+    roots: &[PathBuf],
+    repositories: &mut Repositories,
+    report: &mut Report,
+) -> Result<(), String> {
     let name = &path.display().to_string();
     let page = match fs::canonicalize(path) {
         Ok(page) => page,
@@ -153,14 +175,22 @@ fn treat(path: &Path, roots: &[PathBuf], report: &mut Report) -> Result<(), Stri
     if let Some(error) = &formatted.error {
         report.add_error(error);
     }
-    let findings = check_caught(&formatted.text, &layout.checks, &layout.flavor)
+    let findings = repositories
+        .check(Some(&page), &formatted.text, &layout)
         .map_err(|message| format!("{name}: stopped on a panic: {message}"))?;
     let refused = formatted.refusal.filter(is_correctable);
-    let refused = refused.map(|refusal| cut(&escaped(&describe(name, &refusal)), LONGEST));
+    let refused = refused.map(|refusal| Mistake {
+        line: cut(&escaped(&describe(name, &refusal)), LONGEST),
+        is_missing_file: false,
+    });
     let before = report.mistakes.len();
     report.mistakes.extend(refused);
-    let lines = findings.iter().map(|finding| short_line(path, finding));
-    report.mistakes.extend(lines);
+    report
+        .mistakes
+        .extend(findings.iter().map(|finding| Mistake {
+            line: short_line(path, finding),
+            is_missing_file: finding.check.name == "link-file",
+        }));
     if report.mistakes.len() > before {
         report.pages.push(path.to_path_buf());
     }

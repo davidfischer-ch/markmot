@@ -1,0 +1,1 @@
+input.md:7:7: anchor-shared: #tickets leads to the heading on line 12, and this entry stands for the one on line 18; fix: write #tickets-1

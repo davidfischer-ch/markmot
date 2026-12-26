@@ -1,7 +1,7 @@
 # Find mistakes
 
-`markmot check` reports the mistakes of a page: a link without an address, an image without a
-description, a code block that is never closed. It changes no file.
+`markmot check` reports the mistakes of a page: a link to a file that does not exist, an image
+without a description, a code block that is never closed. It changes no file.
 
 ```sh
 markmot check docs README.md         # check a folder and a file
@@ -31,33 +31,37 @@ example of the mistake and the same page corrected.
 The code is the one that markdownlint and rumdl use for the same mistake. You can write it instead
 of the name everywhere.
 
-| Check               | Code  | Default | What it finds                                       |
-|---------------------|-------|---------|-----------------------------------------------------|
-| `heading-level`     | MD001 | on      | A heading skips a level                             |
-| `one-title`         | MD025 | on      | The page has a second heading of level 1            |
-| `heading-space`     | MD018 | on      | A heading has no space after its `#`                |
-| `link-reversed`     | MD011 | on      | The brackets of a link are the wrong way round      |
-| `link-empty`        | MD042 | on      | A link has no address                               |
-| `reference-missing` | MD052 | on      | A link uses a label the page does not define        |
-| `link-anchor`       | MD051 | on      | A link leads to an anchor the page does not have    |
-| `footnote-missing`  | MD066 | on      | A footnote is used but not defined                  |
-| `footnote-empty`    | MD068 | on      | A footnote has no text                              |
-| `table-cells`       | MD056 | on      | A table row has more or fewer cells than the header |
-| `table-row-apart`   | MD075 | on      | A blank line separates rows from their table        |
-| `fence-unclosed`    |       | on      | A code block is never closed                        |
-| `fence-nested`      | MD070 | on      | A code block inside another one closes it           |
-| `comment-unclosed`  | MD086 | on      | A comment is never closed                           |
-| `html-markdown`     | MD091 | on      | Markdown inside HTML is shown as typed              |
-| `image-description` | MD045 | on      | An image has no description                         |
-| `emphasis-spaces`   | MD037 | on      | A space inside `**` or `__` stops the bold          |
-| `merge-marks`       | MD092 | on      | The marks of a merge conflict are still in the page |
-| `broken-characters` | MD083 | on      | Characters were damaged by a wrong encoding         |
-| `bare-address`      | MD034 | MkDocs  | An address is not a link on MkDocs                  |
-| `ignore-unknown`    |       | on      | A markmot-ignore comment names no known check       |
-| `code-language`     | MD040 | off     | A code block does not name its language             |
-| `first-title`       | MD041 | off     | The page does not start with a heading of level 1   |
-| `bold-title`        | MD036 | off     | A line in bold or italics is used as a heading      |
-| `same-heading`      | MD024 | off     | Two headings of a section have the same text        |
+| Check               | Code  | Default | What it finds                                               |
+|---------------------|-------|---------|-------------------------------------------------------------|
+| `heading-level`     | MD001 | on      | A heading skips a level                                     |
+| `one-title`         | MD025 | on      | The page has a second heading of level 1                    |
+| `heading-space`     | MD018 | on      | A heading has no space after its `#`                        |
+| `link-reversed`     | MD011 | on      | The brackets of a link are the wrong way round              |
+| `link-empty`        | MD042 | on      | A link has no address                                       |
+| `reference-missing` | MD052 | on      | A link uses a label the page does not define                |
+| `link-anchor`       | MD051 | on      | A link leads to an anchor the page does not have            |
+| `link-file`         | MD057 | on      | A link or an image leads to a file that does not exist      |
+| `anchor-shared`     | MD080 | on      | Two entries of a table of contents lead to the same heading |
+| `look-alike`        | MD095 | on      | An address has a letter that only looks like a Latin one    |
+| `nav-page`          | MD074 | on      | The menu of a MkDocs site names a page that does not exist  |
+| `footnote-missing`  | MD066 | on      | A footnote is used but not defined                          |
+| `footnote-empty`    | MD068 | on      | A footnote has no text                                      |
+| `table-cells`       | MD056 | on      | A table row has more or fewer cells than the header         |
+| `table-row-apart`   | MD075 | on      | A blank line separates rows from their table                |
+| `fence-unclosed`    |       | on      | A code block is never closed                                |
+| `fence-nested`      | MD070 | on      | A code block inside another one closes it                   |
+| `comment-unclosed`  | MD086 | on      | A comment is never closed                                   |
+| `html-markdown`     | MD091 | on      | Markdown inside HTML is shown as typed                      |
+| `image-description` | MD045 | on      | An image has no description                                 |
+| `emphasis-spaces`   | MD037 | on      | A space inside `**` or `__` stops the bold                  |
+| `merge-marks`       | MD092 | on      | The marks of a merge conflict are still in the page         |
+| `broken-characters` | MD083 | on      | Characters were damaged by a wrong encoding                 |
+| `bare-address`      | MD034 | MkDocs  | An address is not a link on MkDocs                          |
+| `ignore-unknown`    |       | on      | A markmot-ignore comment names no known check               |
+| `code-language`     | MD040 | off     | A code block does not name its language                     |
+| `first-title`       | MD041 | off     | The page does not start with a heading of level 1           |
+| `bold-title`        | MD036 | off     | A line in bold or italics is used as a heading              |
+| `same-heading`      | MD024 | off     | Two headings of a section have the same text                |
 
 In the third column, `MkDocs` means that the check runs only on the pages of a MkDocs site that does
 not use `pymdownx.magiclink`. GitHub and GitLab make a link of the address, and MkDocs does not.
@@ -66,8 +70,89 @@ A page belongs to the site when it is in the folder that `docs_dir` names in `mk
 `docs` when `docs_dir` is not set. A `README.md` beside `mkdocs.yml` does not: markmot checks it as
 GitHub shows it.
 
-markmot reads one page at a time. It does not check that a link to another page or to a website
-works.
+markmot does not check that a link to a website works.
+
+
+## Links to files
+
+`link-file` checks the links and the images that lead to a file or a folder of the repository.
+`link-anchor` checks that the other page has the anchor. Both also read the `<a href>` and the
+`<img src>` of raw HTML.
+
+GitHub, GitLab and MkDocs do not read every address in the same way. A link is reported only when it
+is wrong for all those that may show the page. A symbolic link does not count: when `docs/index.md`
+leads to `../README.md`, markmot checks `README.md` as GitHub shows it, and not as a page of the
+site.
+
+This is where each address leads:
+
+| Address                | GitHub and GitLab                           | A page of a MkDocs site                                 |
+|------------------------|---------------------------------------------|---------------------------------------------------------|
+| `other.md`, `a.png`    | From the folder of the page                 | From the folder of the page                             |
+| `<img src="../a.png">` | From the folder of the page                 | From that folder, or from the address of the page       |
+| `/other.md`            | From the root of the repository             | From the folder of the pages, or from the root          |
+| `/a.png`               | From the root of the repository             | Only with `validation.absolute_links: relative_to_docs` |
+| `folder/`, `LICENSE`   | Checked, except a single word such as `docs` or `Makefile` | Not checked: it may be an address of the site           |
+| `page.html`            | Not checked: a build may make it            | Not checked                                             |
+
+markmot ignores the part after a `?`, and the line number in `main.rs:12`. Capital letters count, on
+macOS and Windows too: on GitHub, a link to `readme.md` does not lead to `README.md`.
+
+markmot does not report a missing file in these cases:
+
+* a `.gitignore` of the repository names the file, or it is in a submodule or a folder such as
+  `build` or `target`;
+* its source is there, such as `page.md.j2` for `page.md`;
+* a plugin of the site may make it, such as mkdocs-gen-files. A hook or a plugin that markmot does
+  not know counts as one. So does a plugin of a larger site around this one;
+* the file exists in another language, on a site with the `i18n` plugin;
+* it comes with a theme, such as `img/favicon.ico`;
+* the address leaves the repository, as `../../issues` does;
+* a `.gitignore` is over 64 kB, or a `.gitignore` or a `.gitmodules` cannot be read;
+* the path has more than 64 parts, or the lists of ignored files are too long to compare.
+
+Some pages are shown in another place than their own folder, or only hold examples.
+markmot does not check their links to files:
+
+* the templates of issues and of pull requests, and the pages of a wiki;
+* the pages in a folder such as `includes`, `snippets`, `templates` or `vendor`;
+* a page or a folder whose name starts with `_`;
+* a page with a Jinja tag such as `{{ name }}` outside its code, unless it belongs to a site with
+  the `macros` plugin: a tool makes another page of it, often in another repository;
+* the pages that `exclude_docs` or `draft_docs` names in `mkdocs.yml`;
+* the pages in a subfolder of `tests`, and a `SUMMARY.md`, whose pages mdBook can make.
+
+A page may also belong to a site that MkDocs does not build. markmot assumes so when the page has a
+front matter, or when it finds the settings of Docusaurus, Hugo, Jekyll, Sphinx or a similar tool.
+It then checks only the links that end in `.md`. The README at the root of the repository is checked
+in full, unless it has a front matter: GitHub shows it.
+
+The anchor of another page is not checked when a tool may change it: on a site with several
+languages, on one with a plugin that may make pages, and on one where markmot finds the settings of
+another tool, such as Docusaurus.
+
+markmot looks for the file on your disk. A file that is there is never reported, even if git ignores
+it. markmot also reads `.git/info/exclude`. It does not read the list that git keeps for all your
+repositories: when only that list names a missing file, the link is reported.
+
+Standard input has no path, so its links to files are not checked.
+
+
+## The menu of a site
+
+`nav-page` reads the `nav` of `mkdocs.yml`, and reports each page that does not exist.
+It runs when you give markmot a folder that holds all the pages of the site, such as `docs` or `.`.
+It does not run when you name each file, as a pre-commit hook does, nor in `markmot hook` or in an
+editor.
+
+To leave an entry out, write a comment on its line, or alone on the line above:
+
+```yaml
+nav:
+  - Home: index.md
+  # markmot-ignore nav-page
+  - Timetable: timetable.md
+```
 
 
 ## Turn a check on or off
@@ -115,24 +200,24 @@ nothing below it. Correct it, then run the command again.
 markmot also stops looking for missing anchors, labels and footnotes on the whole page, above this
 line too.
 
-Some pages bring in text from elsewhere, with a Jinja tag alone on its line, a snippet or
-mkdocstrings. Missing anchors, labels and footnotes are not reported anywhere on such a page: the
-other text may define them.
+Some pages bring in text from elsewhere, with a Jinja tag, a snippet or mkdocstrings.
+Missing anchors, labels and footnotes are not reported anywhere on such a page: the other text may
+define them.
 
 
 ## JSON
 
 `--format json` prints one array, empty when there is no mistake. Each mistake is an object:
 
-| Key       | Value                                |
-|-----------|--------------------------------------|
-| `path`    | The path of the page, or `<stdin>`   |
-| `line`    | The line number                      |
-| `column`  | The column, in characters            |
-| `name`    | The name of the check                |
-| `code`    | Its code, or `null` when it has none |
-| `message` | What is wrong                        |
-| `fix`     | How to correct it                    |
+| Key       | Value                                                     |
+|-----------|-----------------------------------------------------------|
+| `path`    | The path of the page or of the `mkdocs.yml`, or `<stdin>` |
+| `line`    | The line number                                           |
+| `column`  | The column, in characters                                 |
+| `name`    | The name of the check                                     |
+| `code`    | Its code, or `null` when it has none                      |
+| `message` | What is wrong                                             |
+| `fix`     | How to correct it                                         |
 
 
 ## Exit codes

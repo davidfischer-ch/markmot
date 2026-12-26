@@ -38,7 +38,7 @@ pub(super) fn comment(
     finding: &Finding,
     findings: &[Finding],
     layout: &Layout,
-    find: impl Fn(&str) -> Option<Vec<Finding>>,
+    mut find: impl FnMut(&str) -> Option<Vec<Finding>>,
 ) -> Option<Insertion> {
     let lines = lines(text);
     let own = finding.line - 1;
@@ -272,15 +272,11 @@ fn differs_by_a_comment(before: &[String], after: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Checks, Flavor, Settings, check};
+    use crate::{Checks, Flavor, check};
 
     /// Return the page `text` once its last mistake is left out, `None` when no comment works.
     fn left_out(text: &str) -> Option<String> {
-        let layout = Layout {
-            settings: Settings::default(),
-            checks: Checks::default(),
-            flavor: Flavor::default(),
-        };
+        let layout = Layout::default();
         let find = |text: &str| check(text, &layout.checks, &layout.flavor);
         let findings = find(text);
         let finding = findings.last().unwrap();
@@ -392,11 +388,7 @@ mod tests {
         let text = "---\ntitle: a\n---\n";
         let mut finding = check("![](a.png)\n", &Checks::default(), &Flavor::default()).remove(0);
         finding.line = 2;
-        let layout = Layout {
-            settings: Settings::default(),
-            checks: Checks::default(),
-            flavor: Flavor::default(),
-        };
+        let layout = Layout::default();
         let findings = [finding.clone()];
         assert_eq!(
             comment(text, &finding, &findings, &layout, |_| Some(Vec::new())),

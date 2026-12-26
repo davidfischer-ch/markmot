@@ -1,0 +1,5 @@
+input.md:1:1: look-alike: the address has the Cyrillic letter а (U+0430), which looks like the Latin a; fix: write the Latin a, or copy the address again from a page you trust
+input.md:1:31: look-alike: the address has the Cyrillic letter с (U+0441), which looks like the Latin c; fix: write the Latin c, or copy the address again from a page you trust
+input.md:2:1: look-alike: the address has the Cyrillic letter а (U+0430), which looks like the Latin a; fix: write the Latin a, or copy the address again from a page you trust
+input.md:2:31: look-alike: the address has the Cyrillic letter Н (U+041D), which looks like the Latin H; fix: write the Latin H, or copy the address again from a page you trust
+input.md:2:68: look-alike: the address has the Cyrillic letter ӏ (U+04CF), which looks like the Latin l; fix: write the Latin l, or copy the address again from a page you trust

@@ -3,6 +3,7 @@
 #![expect(clippy::disallowed_methods, reason = "the tests write their own pages")]
 #![expect(clippy::unwrap_used, reason = "a failed step of a test is a panic")]
 
+use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -573,7 +574,7 @@ fn a_wrong_settings_file_is_reported_once_and_the_other_pages_go_on() {
 /// one named, are another project's.
 #[test]
 fn the_search_for_settings_without_a_repository_ends_at_the_current_or_the_named_folder() {
-    let root = std::env::temp_dir().join(format!("markmot-search-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("markmot-search-{}", std::process::id()));
     file(&root, "markmot.toml", "bullet = \"-\"\n");
     let paths = ["here/docs/page.md", "named/docs/page.md", "file/page.md"];
     let pages = paths.map(|name| file(&root, name, "- a\n"));
@@ -601,7 +602,7 @@ fn the_search_for_settings_without_a_repository_ends_at_the_current_or_the_named
 fn a_settings_file_linked_out_of_the_folder_named_names_that_folder() {
     use std::os::unix::fs::symlink;
 
-    let root = std::env::temp_dir().join(format!("markmot-linked-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("markmot-linked-{}", std::process::id()));
     file(&root, "shared.toml", "bullet = \"-\"\n");
     let page = file(&root, "named/page.md", UNFORMATTED);
     symlink("../shared.toml", root.join("named/markmot.toml")).unwrap();
@@ -640,7 +641,7 @@ fn a_byte_order_mark_opening_a_settings_file_is_left_out() {
 /// wherever it is, and the ones it inherits from.
 #[test]
 fn a_mkdocs_yml_above_the_page_counts_without_a_repository() {
-    let root = std::env::temp_dir().join(format!("markmot-site-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("markmot-site-{}", std::process::id()));
     file(&root, "base.yml", "plugins: [macros]\n");
     file(&root, "above/mkdocs.yml", "INHERIT: ../base.yml\n");
     file(&root, "secret/mkdocs.yml", "INHERIT: ../.env\n");
@@ -929,7 +930,7 @@ fn a_page_that_cannot_be_read_is_reported_and_the_others_are_formatted() {
 }
 
 /// A page with one mistake.
-const UNDESCRIBED: &str = "# A\n\n![](a.png)\n";
+const UNDESCRIBED: &str = "# A\n\n![](//example.org/a.png)\n";
 /// What `markmot check` prints of `UNDESCRIBED`, after its path.
 const FOUND: &str = "3:1: image-description: the image has no description; fix: write between the \
                      brackets what it shows\n";
@@ -1020,7 +1021,7 @@ fn check_reads_the_standard_input() {
 #[test]
 fn a_settings_file_turns_checks_on_and_off() {
     let root = folder("check-settings");
-    let text = "![](a.png)\n\n```\nb\n```\n";
+    let text = "![](//example.org/a.png)\n\n```\nb\n```\n";
     file(&root, "own/a.md", text);
     file(&root, "python/a.md", text);
     file(&root, "neither/a.md", text);
@@ -1089,6 +1090,207 @@ fn a_page_is_checked_as_its_site_shows_it() {
     );
 }
 
+/// The menu of a site is checked when the run covers the pages of the site.
+#[test]
+fn the_menu_of_a_site_is_checked_with_all_its_pages() {
+    let root = folder("check-menu");
+    file(
+        &root,
+        "site/mkdocs.yml",
+        "docs_dir: pages\nnav: [a.md, b.md]\n",
+    );
+    file(&root, "site/pages/a.md", "# A\n");
+    file(&root, "site/pages/c/d.md", "# D\n");
+    let found = |path: &str, folder: &str| {
+        let output = check(&[path], &root.join(folder));
+        let lines = stdout(&output).replace('\\', "/");
+        let summary = stderr(&output);
+        let paths = lines
+            .lines()
+            .map(|line| line.split(": ").take(2).collect::<Vec<_>>().join(" "));
+        (paths.collect::<Vec<_>>(), summary)
+    };
+    for (path, folder, shown) in [
+        (".", ".", "./site/mkdocs.yml"),
+        ("site", ".", "site/mkdocs.yml"),
+        ("site/pages", ".", "site/mkdocs.yml"),
+        ("pages", "site", "mkdocs.yml"),
+    ] {
+        let (lines, summary) = found(path, folder);
+        assert_eq!(lines, [format!("{shown}:2:13 nav-page")], "{path}");
+        assert_eq!(summary, "markmot: 1 mistake in 2 pages\n");
+    }
+    for path in ["site/pages/a.md", "site/pages/c"] {
+        assert_eq!(found(path, ".").0, Vec::<String>::new(), "{path}");
+    }
+    file(
+        &root,
+        "site/markmot.toml",
+        "[check]\ndisable = [\"nav-page\"]\n",
+    );
+    assert_eq!(found(".", ".").0, Vec::<String>::new());
+}
+
+/// Without a `.git`, the links are followed up to the current folder. The folder of the other
+/// tests is in the repository of markmot, so this one is elsewhere.
+#[test]
+fn a_link_is_followed_up_to_the_root() {
+    let root = env::temp_dir().join(format!("markmot-links-{}", std::process::id()));
+    let text = "[a](../b.md) [b](/b.md) [c](c.md) [d](../../d.md)\n";
+    file(&root, "docs/a.md", text);
+    let columns = || {
+        let lines = stdout(&check(&["docs"], &root));
+        let columns = lines.lines().filter_map(|line| line.split(':').nth(2));
+        columns.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(columns(), ["1", "25"]);
+    fs::create_dir(root.join(".git")).unwrap();
+    assert_eq!(columns(), ["1", "14", "25"]);
+    file(&root, ".git/config", "[core]\n\tsparseCheckout = true\n");
+    assert_eq!(columns(), Vec::<String>::new());
+    fs::remove_dir_all(root.join(".git")).unwrap();
+    file(&root, "git/config", "[core]\n\tsparsecheckout = true\n");
+    file(&root, ".git", "gitdir: git\n");
+    assert_eq!(columns(), Vec::<String>::new());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The settings beside a `mkdocs.yml` are wrong, and its pages have others: the menu is not
+/// checked, and the run reports it.
+#[test]
+fn a_menu_that_cannot_be_checked_is_reported() {
+    let root = folder("check-menu-settings");
+    file(&root, "mkdocs.yml", "nav: [gone.md]\n");
+    file(&root, "markmot.toml", "bullet = 1\n");
+    file(&root, "docs/markmot.toml", "");
+    file(&root, "docs/a.md", "# A\n");
+    let output = check(&["."], &root);
+    assert_eq!(output.status.code(), Some(2));
+    let errors = stderr(&output);
+    assert!(errors.contains("markmot.toml:1: "), "{errors}");
+    assert!(errors.contains("1 page, 1 path not checked"), "{errors}");
+}
+
+/// A site may be a part of a larger one, whose plugin puts the pages of several together.
+#[test]
+fn a_site_inside_another_one_is_checked_with_care() {
+    let root = folder("check-monorepo");
+    file(&root, "a/mkdocs.yml", "nav: [index.md, gone.md]\n");
+    file(&root, "a/docs/index.md", "[b](../b/index.md)\n");
+    let found = |settings: &str| {
+        file(&root, "mkdocs.yml", settings);
+        stdout(&check(&["."], &root)).lines().count()
+    };
+    assert_eq!(found("plugins: [monorepo]\n"), 0);
+    assert_eq!(found("plugins: [search]\n"), 2);
+    // Nothing is known of a site whose file is wrong.
+    assert_eq!(found("plugins: 1\n"), 0);
+}
+
+/// A `!` line that ends with `/` takes back folders: the file in one is still left out.
+#[test]
+fn a_folder_taken_back_from_git_does_not_take_back_its_files() {
+    let root = folder("check-taken-back");
+    file(&root, ".gitignore", "*\n!*/\n!*.md\n");
+    file(
+        &root,
+        "a.md",
+        "[a](docs/report.pdf) [b](docs) [c](docs/) [d](docs/gone.md)\n",
+    );
+    let found = stdout(&check(&["a.md"], &root));
+    assert_eq!(found.lines().count(), 1, "{found}");
+    assert!(found.contains("no file docs/gone.md"), "{found}");
+}
+
+/// What git leaves out for all the worktrees of a repository is read from the first one.
+#[test]
+fn a_worktree_has_the_exclusions_of_its_repository() {
+    let root = folder("check-worktree");
+    let text = "[a](one.md) [b](two.md)\n";
+    file(&root, "main/.git/info/exclude", "one.md\n");
+    file(&root, "main/.git/worktrees/b/commondir", "../..\n");
+    file(&root, "b/.git", "gitdir: ../main/.git/worktrees/b\n");
+    file(&root, "b/page.md", text);
+    file(&root, "main/page.md", text);
+    for tree in ["main", "b"] {
+        let found = stdout(&check(&["page.md"], &root.join(tree)));
+        assert_eq!(found.lines().count(), 1, "{tree}: {found}");
+        assert!(found.contains("no file two.md"), "{tree}: {found}");
+    }
+    file(&root, "main/.git/config", "[core]\n\tsparseCheckout\n");
+    assert_eq!(stdout(&check(&["page.md"], &root.join("b"))), "");
+}
+
+/// A list of git that cannot be read may name any file.
+#[test]
+fn nothing_is_missing_when_a_list_of_git_cannot_be_read() {
+    let root = folder("check-unread-lists");
+    file(&root, "page.md", "[a](none.md)\n");
+    let found = || stdout(&check(&["page.md"], &root)).lines().count();
+    assert_eq!(found(), 1);
+    for name in [".gitignore", ".gitmodules"] {
+        fs::write(root.join(name), b"\xff\n").unwrap();
+        assert_eq!(found(), 0, "{name}");
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    file(&root, ".gitignore", &"other.md\n".repeat(200_000));
+    assert_eq!(found(), 0);
+}
+
+/// The marks that turn the direction of a text could show another path than the one of the page.
+#[test]
+fn a_mark_that_turns_the_text_is_escaped() {
+    let root = folder("check-direction");
+    file(&root, "a.md", "[a](b\u{202e}dm.md)\n");
+    for (arguments, expected) in [
+        (["check", "a.md", "--format=text"], "b\\u{202e}dm.md"),
+        (["check", "a.md", "--format=json"], "b\\u202edm.md"),
+    ] {
+        let found = stdout(&markmot(&arguments).current_dir(&root).output().unwrap());
+        assert!(found.contains(expected), "{found}");
+        assert!(!found.contains('\u{202e}'), "{found}");
+    }
+}
+
+/// The standard input has no path: only the links to its own anchors are checked.
+#[test]
+fn the_standard_input_has_no_links_to_files() {
+    let root = folder("check-pipe-links");
+    let output = feed(
+        &mut markmot(&["check", "-"]),
+        &root,
+        "[a](none.md) [b](#none)\n",
+    );
+    let found = stdout(&output);
+    assert!(found.starts_with("<stdin>:1:14: link-anchor: "), "{found}");
+    assert_eq!(found.lines().count(), 1);
+}
+
+/// A link may be to a folder, a page or nothing, and its target out of the repository.
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_is_followed_inside_the_repository() {
+    use std::os::unix::fs::symlink;
+
+    let root = folder("check-symlinks");
+    file(&root, "one/real/a.md", "# A\n");
+    file(&root, "two/a.md", "# A\n");
+    let one = root.join("one");
+    fs::create_dir(one.join(".git")).unwrap();
+    symlink("real", one.join("inside")).unwrap();
+    symlink("../two", one.join("outside")).unwrap();
+    symlink("none.md", one.join("gone.md")).unwrap();
+    let text = "[a](inside/a.md) [b](inside/b.md) [c](outside/b.md) [d](gone.md)\n\
+                [e](inside/a.md#none) [f](outside/a.md#none) [g](gone.md#none)\n";
+    file(&one, "page.md", text);
+    let output = stdout(&check(&["page.md"], &one));
+    let places: Vec<&str> = output
+        .lines()
+        .filter_map(|line| line.split(": ").next())
+        .collect();
+    assert_eq!(places, ["page.md:1:18", "page.md:2:1"]);
+}
+
 #[test]
 fn explain_lists_the_checks_or_describes_one() {
     let root = folder("explain");
@@ -1137,7 +1339,11 @@ fn a_page_several_paths_lead_to_is_read_once() {
 #[test]
 fn check_stops_without_a_message_when_its_output_is_closed() {
     let root = folder("check-closed-output");
-    file(&root, "a.md", &"![](a.png)\n\n".repeat(20_000));
+    file(
+        &root,
+        "a.md",
+        &"![](//example.org/a.png)\n\n".repeat(20_000),
+    );
     let mut child = markmot(&["check", "a.md"])
         .current_dir(&root)
         .stdout(Stdio::piped())
@@ -1155,9 +1361,9 @@ fn check_stops_without_a_message_when_its_output_is_closed() {
 }
 
 /// A page with a list nested by two spaces, and an image without a description.
-const WRITTEN: &str = "# A\n\n- b\n  - c\n\n![](a.png)\n";
+const WRITTEN: &str = "# A\n\n- b\n  - c\n\n![](//example.org/a.png)\n";
 /// The same page formatted.
-const TIDIED: &str = "# A\n\n* b\n    * c\n\n![](a.png)\n";
+const TIDIED: &str = "# A\n\n* b\n    * c\n\n![](//example.org/a.png)\n";
 /// What `markmot check` prints of `TIDIED`, after its path.
 const LEFT: &str = "6:1: image-description: the image has no description; fix: write between the \
                     brackets what it shows";
@@ -1399,7 +1605,7 @@ fn hook_takes_the_repository_around_the_current_folder_as_the_project() {
 #[test]
 fn hook_takes_the_folder_of_the_project_from_the_tool() {
     let elsewhere = folder("hook-variable");
-    let root = std::env::temp_dir().join(format!("markmot-hook-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("markmot-hook-{}", std::process::id()));
     file(&root, "markmot.toml", "bullet = \"-\"\n");
     let page = root.join("docs/a.md");
     let tools = [
@@ -1422,10 +1628,128 @@ fn hook_takes_the_folder_of_the_project_from_the_tool() {
     }
 }
 
+/// The line an agent reads when one of the mistakes is a link to a missing file.
+const TO_CREATE: &str = "If you are about to create a missing file, keep its link.";
+
+#[test]
+fn hook_leaves_the_links_of_a_template_alone() {
+    let root = folder("hook-template");
+    let page = file(
+        &root,
+        "a.md",
+        "# The {{ boat }}\n\n[a](gone.md) [b](#gone)\n",
+    );
+    let output = hook(&root, &claude(&root, &page));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+/// The page is checked with the files around it, and the menu of the site is not.
+#[test]
+fn hook_reports_the_broken_links_of_the_page_only() {
+    let root = folder("hook-links");
+    file(&root, "mkdocs.yml", "nav: [a.md, none.md]\n");
+    file(&root, "docs/b.md", "# B\n\n[x](gone.md)\n");
+    let text = "[a](b.md#b)   [b](b.md#none) [c](c.md) [d](d.md)\n";
+    let page = file(&root, "docs/a.md", text);
+    let output = hook(&root, &claude(&root, &page));
+    assert_eq!(output.status.code(), Some(2));
+    let errors = stderr(&output);
+    let page = page.display().to_string();
+    let found: Vec<&str> = errors
+        .lines()
+        .skip(1)
+        .map(|line| line.strip_prefix(&page).unwrap_or(line))
+        .map(|line| {
+            line.split(": ")
+                .nth(1)
+                .map_or(line, |_| &line[..line.find("; ").unwrap()])
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ":1:13: link-anchor: no heading of docs/b.md has the anchor #none",
+            ":1:28: link-file: the repository has no file docs/c.md",
+            ":1:38: link-file: the repository has no file docs/d.md",
+            TO_CREATE,
+        ]
+    );
+    // The page is created: its link is right.
+    file(&root, "docs/c.md", "# C\n");
+    file(&root, "docs/d.md", "# D\n");
+    let output = hook(&root, &claude(&root, &root.join("docs/a.md")));
+    let errors = stderr(&output);
+    assert!(
+        errors.contains("#none") && !errors.contains(TO_CREATE),
+        "{errors}"
+    );
+}
+
+/// The agent does not read of a missing file that is not among the mistakes shown.
+#[test]
+fn hook_speaks_of_a_file_to_create_only_when_its_link_is_shown() {
+    let root = folder("hook-to-create");
+    let images = "![](//example.org/a.png)\n\n";
+    for (before, expected) in [(19, 1), (20, 0)] {
+        let page = file(&root, "a.md", &(images.repeat(before) + "[b](b.md)\n"));
+        let errors = stderr(&hook(&root, &claude(&root, &page)));
+        assert_eq!(errors.matches(TO_CREATE).count(), expected, "{errors}");
+    }
+}
+
+/// A project that is no repository is the folder that the tool gives, wherever the hook runs.
+#[test]
+fn hook_follows_the_links_up_to_the_folder_of_the_project() {
+    let elsewhere = folder("hook-links-elsewhere");
+    let root = env::temp_dir().join(format!("markmot-hook-links-{}", std::process::id()));
+    file(&root, "b.md", "# B\n");
+    let page = file(
+        &root,
+        "docs/a.md",
+        "[b](../b.md#none) [c](../c.md) [d](../../d.md)\n",
+    );
+    let output = hook(&elsewhere, &claude(&root, &page));
+    fs::remove_dir_all(&root).unwrap();
+    let errors = stderr(&output);
+    assert!(
+        errors.contains("no heading of b.md has the anchor #none"),
+        "{errors}"
+    );
+    assert!(errors.contains("no file c.md"), "{errors}");
+    assert!(!errors.contains("d.md"), "{errors}");
+}
+
+/// A page may link to a pipe nobody writes to: whoever opens it and waits is blocked.
+#[cfg(unix)]
+#[test]
+fn hook_opens_no_pipe_that_a_page_links_to() {
+    let root = folder("hook-pipe");
+    let made = Command::new("mkfifo").arg(root.join("b.md")).status();
+    assert!(made.unwrap().success());
+    let page = file(&root, "a.md", "[b](b.md#none) [c](b.md)\n");
+    is_silent(&hook(&root, &claude(&root, &page)));
+}
+
+/// A file on the disk is never missing, even if git ignores it.
+#[test]
+fn a_file_that_git_ignores_is_there() {
+    let root = folder("check-ignored");
+    file(&root, ".gitignore", "*.png\n/out/\n");
+    file(&root, "a.png", "");
+    file(&root, "out/b.md", "# B\n");
+    file(&root, ".git/info/exclude", "local.txt\n");
+    file(
+        &root,
+        "page.md",
+        "![a](a.png) [b](out/b.md) [c](docs/local.txt)\n",
+    );
+    assert_eq!(stdout(&check(&["page.md"], &root)), "");
+}
+
 #[test]
 fn hook_shows_twenty_mistakes_and_the_command_that_prints_them_all() {
     let root = folder("hook-many");
-    let page = file(&root, "a.md", &"![](a.png)\n\n".repeat(32));
+    let page = file(&root, "a.md", &"![](//example.org/a.png)\n\n".repeat(32));
     let output = hook(&root, &claude(&root, &page));
     let errors = stderr(&output);
     let lines: Vec<&str> = errors.lines().collect();

@@ -1,0 +1,5 @@
+site_name: The boat
+plugins:
+  - i18n:
+      docs_structure: folder
+nav: [index.md, prices.md]

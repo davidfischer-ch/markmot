@@ -1,0 +1,2 @@
+mkdocs.yml:5:9: nav-page: the menu names a page that does not exist, docs/guide/Tickets.md; fix: write guide/tickets.md
+mkdocs.yml:6:19: nav-page: the menu names a page that does not exist, docs/guide/prices.md; fix: write the path of a page that exists, or delete the entry

@@ -18,6 +18,7 @@ use crate::refusal::panic_message;
 mod attributes;
 mod check;
 mod config;
+mod disk;
 mod explain;
 mod fmt;
 mod hook;

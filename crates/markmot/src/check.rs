@@ -9,6 +9,7 @@ use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 
 pub use catalog::{ByDefault, CHECKS, Check};
+pub use repository::{Files, Repository};
 
 use crate::Flavor;
 use catalog::{COUNT, Id};
@@ -17,10 +18,15 @@ use page::Page;
 mod anchors;
 mod blocks;
 mod catalog;
+mod contents;
+mod files;
 mod headings;
 mod ignore;
 mod links;
+mod look_alike;
+mod nav;
 mod page;
+mod repository;
 mod source;
 mod text;
 
@@ -106,7 +112,7 @@ impl Checks {
         self.chosen[id as usize].unwrap_or_else(|| match id.check().by_default {
             ByDefault::On => true,
             ByDefault::Off => false,
-            ByDefault::OnMkDocs => flavor.site.is_some_and(|site| !site.magiclink),
+            ByDefault::OnMkDocs => flavor.site.as_ref().is_some_and(|site| !site.magiclink),
         })
     }
 }
@@ -141,7 +147,8 @@ impl fmt::Display for UnknownCheck {
 
 impl Error for UnknownCheck {}
 
-/// Return what `checks` find in the page `text`, read in `flavor`, in the order of its lines.
+/// Return what `checks` find in the page `text`, read in `flavor`, in the order of its lines. No
+/// file is read: a [`Repository`] checks the links to other files too.
 ///
 /// ```
 /// use markmot::{Checks, Flavor, check};
@@ -152,6 +159,16 @@ impl Error for UnknownCheck {}
 /// ```
 #[must_use]
 pub fn check(text: &str, checks: &Checks, flavor: &Flavor) -> Vec<Finding> {
+    findings(text, checks, flavor, |_, _| {})
+}
+
+/// Return what `check` returns, with what `around` reports of the page.
+fn findings(
+    text: &str,
+    checks: &Checks,
+    flavor: &Flavor,
+    around: impl FnOnce(&Page, &mut Report),
+) -> Vec<Finding> {
     let page = Page::of(text, flavor);
     let misread = blocks::misread(&page);
     let mut report = Report {
@@ -166,6 +183,11 @@ pub fn check(text: &str, checks: &Checks, flavor: &Flavor) -> Vec<Finding> {
     blocks::check(&page, &mut report);
     headings::check(&page, &mut report);
     links::check(&page, &mut report);
+    look_alike::check(&page, &mut report);
+    if report.reads_whole_page() {
+        contents::check(&page, &mut report);
+    }
+    around(&page, &mut report);
     text::check(&page, &mut report);
     for wrong in &page.ignored.wrong {
         report.add(
@@ -178,14 +200,11 @@ pub fn check(text: &str, checks: &Checks, flavor: &Flavor) -> Vec<Finding> {
     report.findings()
 }
 
-/// Return what `check` returns, or the message of the panic that stops it.
+/// Return what `check`, one of the functions above, returns, or the message of the panic that stops
+/// it.
 #[cfg(feature = "cli")]
-pub(crate) fn check_caught(
-    text: &str,
-    checks: &Checks,
-    flavor: &Flavor,
-) -> Result<Vec<Finding>, String> {
-    panic::catch_unwind(AssertUnwindSafe(|| check(text, checks, flavor)))
+pub(crate) fn caught(check: impl FnOnce() -> Vec<Finding>) -> Result<Vec<Finding>, String> {
+    panic::catch_unwind(AssertUnwindSafe(check))
         .map_err(|payload| crate::refusal::panic_message(payload.as_ref()))
 }
 
@@ -264,14 +283,41 @@ impl Report<'_> {
 mod tests {
     use super::*;
 
-    /// Return the names of the checks that find something in `text`, a page of a MkDocs site, every
-    /// check on.
+    /// The files of a site of two pages.
+    struct Timetable;
+
+    impl Files for Timetable {
+        fn names(&mut self, folder: &str) -> Option<Vec<String>> {
+            let names: &[&str] = match folder {
+                "" => &["docs", "mkdocs.yml"],
+                "docs" => &["index.md", "timetable.md"],
+                _ => return None,
+            };
+            Some(names.iter().map(|&name| name.to_owned()).collect())
+        }
+
+        fn text(&mut self, _path: &str) -> Option<String> {
+            None
+        }
+
+        fn flavor(&mut self, _path: &str) -> Option<Flavor> {
+            None
+        }
+    }
+
+    /// Return the names of the checks that find something in `text`, a page of a MkDocs site or its
+    /// `mkdocs.yml`, every check on.
     fn found(text: &str) -> Vec<&'static str> {
         let checks = CHECKS.iter().fold(Checks::default(), |checks, check| {
             checks.enable(check.name).unwrap()
         });
         let flavor = Flavor::from_mkdocs("markdown_extensions: [md_in_html]\n").unwrap();
-        let findings = check(text, &checks, &flavor);
+        let mut repository = Repository::new(Timetable);
+        let findings = if text.starts_with("nav:") {
+            repository.check_site(text, &checks, &flavor)
+        } else {
+            repository.check("docs/index.md", text, &checks, &flavor)
+        };
         findings.iter().map(|finding| finding.check.name).collect()
     }
 

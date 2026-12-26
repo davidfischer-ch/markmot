@@ -3,7 +3,8 @@
 The command `markmot server` is a language server. Your editor runs it, and you get:
 
 * **the mistakes of the page, as you type.** They are those of [`markmot check`](check.md), with the
-  way to correct each one;
+  way to correct each one. Links to a missing file, or to a missing heading of another page, are
+  among them;
 * **the formatting of the page**, on request or when you save. The result is the same as with
   `markmot fmt`;
 * **a quick fix**, such as "Leave out image-description in this block". It writes the
@@ -185,6 +186,15 @@ the change to the server. The mistakes are then up to date after you save a page
 
 If a file is wrong, a message on the screen shows the error once. Until you correct the file, the
 pages that use it are not formatted and show no mistake.
+
+
+## Links to other files
+
+markmot reads the other files from the disk: save a page to update the links that lead to it.
+If you create a missing file outside the editor, save any page: the mistake then goes away.
+
+A page that you have never saved has no folder yet: its links to files are not checked.
+The [menu of a site](check.md#the-menu-of-a-site) is not checked in an editor.
 
 
 ## When a page is not formatted

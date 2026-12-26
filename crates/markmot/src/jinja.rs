@@ -337,6 +337,39 @@ pub(crate) fn ranges(text: &str, dialect: Option<&Dialect>) -> Vec<Range<usize>>
         .collect()
 }
 
+/// Return whether `text` holds a block or a variable of Jinja between the default delimiters, one
+/// the lexer rejects included. A comment alone does not count, nor does the `{#` of `{#anchor}`.
+pub(crate) fn holds_tag(text: &str) -> bool {
+    let opens = |text: &str| text.contains("{{") || text.contains("{%");
+    if !opens(text) {
+        return false;
+    }
+    let dialect = Dialect {
+        unread: UnreadJinja::Text,
+        ..Dialect::default()
+    };
+    let Ok(regions) = regions(text, &dialect) else {
+        return true;
+    };
+    let mut at = 0;
+    for region in regions {
+        // A region may be several comments and tags that follow each other.
+        let mut read = &text[region.clone()];
+        while let Some((_, rest)) = read
+            .strip_prefix("{#")
+            .and_then(|comment| comment.split_once("#}"))
+        {
+            read = rest.trim_start();
+        }
+        // What the lexer rejects is between two regions.
+        if opens(read) || opens(&text[at..region.start]) {
+            return true;
+        }
+        at = region.end;
+    }
+    opens(&text[at..])
+}
+
 /// Return `text` with each tag's stand-in replaced by the next of `tags`.
 fn restore_words<'a>(text: &str, tags: &mut impl Iterator<Item = &'a String>) -> Option<String> {
     let mut restored = String::with_capacity(text.len());
@@ -735,6 +768,24 @@ mod tests {
                 "{{ f }}"
             ]
         );
+    }
+
+    #[test]
+    fn a_page_holding_a_tag_is_known() {
+        for (text, expected) in [
+            ("a {{ b }}", true),
+            ("{%- if a %}b{% endif %}", true),
+            ("{% raw %}a{% endraw %}", true),
+            ("{# a #} {{ b }}", true),
+            ("a {{ b", true),
+            ("{% if a\n\nb", true),
+            ("## A {#a}\n\n{{ b }}", true),
+            ("{# {{ a }} #}\n{# {% b %} #} c", false),
+            ("## A {#a}\n\nb { c } %}", false),
+        ] {
+            assert_eq!(holds_tag(text), expected, "{text}");
+        }
+        assert!(!holds_tag(&"## A {#a}\n".repeat(MAX_UNREAD + 1)));
     }
 
     #[test]

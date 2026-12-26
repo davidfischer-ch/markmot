@@ -6,7 +6,7 @@ import path from 'node:path'
 import * as vscode from 'vscode'
 
 /** A page with an image that has no description, on its third line. */
-export const WRONG = '# Tent\n\n![](tent.png)\n'
+export const WRONG = '# Tent\n\n![](//example.org/tent.png)\n'
 
 export function root(): string {
   const folder = vscode.workspace.workspaceFolders?.[0]

@@ -84,6 +84,14 @@ pub(super) enum Id {
     ReferenceMissing,
     /// A link to an anchor the page does not have.
     LinkAnchor,
+    /// A link to a file that does not exist.
+    LinkFile,
+    /// An entry of a table of contents that leads to another heading with the same text.
+    AnchorShared,
+    /// An address with a letter that imitates a Latin one.
+    LookAlike,
+    /// A page of the menu of a site that does not exist.
+    NavPage,
     /// `[^label]` with a label defined nowhere.
     FootnoteMissing,
     /// A footnote without text.
@@ -130,7 +138,7 @@ impl Id {
 }
 
 /// The count of checks.
-pub(super) const COUNT: usize = 25;
+pub(super) const COUNT: usize = 29;
 
 /// Every check, in the order `markmot explain` lists them.
 pub static CHECKS: &[Check] = &TABLE;
@@ -217,12 +225,70 @@ static TABLE: [Check; COUNT] = [
         code: Some("MD051"),
         by_default: ByDefault::On,
         summary: "A link leads to an anchor the page does not have",
-        reason: "A link such as [Tickets](#tickets) leads to a heading of the same page. When no \
-                 heading gives that anchor, the click does nothing. GitHub, GitLab and MkDocs \
-                 write some anchors differently: a link is reported only when it is wrong for all \
-                 of them. An anchor set by { #id }, id=\"\" or name=\"\" counts too.",
+        reason: "A link such as [Tickets](#tickets) leads to a heading of the same page, and \
+                 [Tickets](prices.md#tickets) to a heading of another page. When no heading gives \
+                 that anchor, a link to the same page does nothing, and a link to another page \
+                 opens it at the top. GitHub, GitLab and MkDocs write some anchors differently: a \
+                 link is reported only when it is wrong for all of them. An anchor set by { #id }, \
+                 id=\"\" or name=\"\" counts too.",
         bad: "# The boat\n\nSee [how to pay](#pay).\n\n## Payment\n",
         good: "# The boat\n\nSee [how to pay](#payment).\n\n## Payment\n",
+    },
+    Check {
+        id: Id::LinkFile,
+        name: "link-file",
+        code: Some("MD057"),
+        by_default: ByDefault::On,
+        summary: "A link or an image leads to a file that does not exist",
+        reason: "The reader sees an error page, or an empty place instead of the image. The \
+                 address starts from the folder of the page. Capital letters count: on GitHub, \
+                 readme.md does not lead to README.md. A file is not reported when git ignores it, \
+                 when it is in a submodule, or when a plugin of the MkDocs site may make it. \
+                 markmot does not check websites.",
+        bad: "Read [the timetable](timetabel.md).\n",
+        good: "Read [the timetable](timetable.md).\n",
+    },
+    Check {
+        id: Id::AnchorShared,
+        name: "anchor-shared",
+        code: Some("MD080"),
+        by_default: ByDefault::On,
+        summary: "Two entries of a table of contents lead to the same heading",
+        reason: "When two headings have the same text, the second one has a number in its anchor: \
+                 #tickets-1 on GitHub and GitLab, #tickets_1 on MkDocs. A link to #tickets leads \
+                 to the first one. It is reported only in a list that names the headings below it \
+                 in the same order: elsewhere, nothing shows which heading is meant.",
+        bad: "* [Boat](#boat)\n* [Tickets](#tickets)\n* [Train](#train)\n* [Tickets](#tickets)\n\n\
+              ## Boat\n\n### Tickets\n\n## Train\n\n### Tickets\n",
+        good: "* [Boat](#boat)\n* [Tickets](#tickets)\n* [Train](#train)\n\
+               * [Train tickets](#train-tickets)\n\n\
+               ## Boat\n\n### Tickets\n\n## Train\n\n### Train tickets\n",
+    },
+    Check {
+        id: Id::LookAlike,
+        name: "look-alike",
+        code: Some("MD095"),
+        by_default: ByDefault::On,
+        summary: "An address has a letter that only looks like a Latin one",
+        reason: "Some Cyrillic and Greek letters are drawn like Latin ones. An address with one of \
+                 them leads nowhere, or to the website of somebody who wants to deceive the \
+                 reader. A word is reported when all its other letters are Latin. An address \
+                 written in Cyrillic or in Greek is not reported.",
+        bad: "The timetable is on <https://ex\u{430}mple.org/times>.\n",
+        good: "The timetable is on <https://example.org/times>.\n",
+    },
+    Check {
+        id: Id::NavPage,
+        name: "nav-page",
+        code: Some("MD074"),
+        by_default: ByDefault::On,
+        summary: "The menu of a MkDocs site names a page that does not exist",
+        reason: "The nav of mkdocs.yml lists the pages of the menu. When one of them is not in \
+                 the folder of the pages, its entry leads to an error page. The check runs when \
+                 you give markmot a folder that holds all the pages of the site. Nothing is \
+                 reported when a plugin may make the page.",
+        bad: "nav:\n  - Home: index.md\n  - Timetable: timetabel.md\n",
+        good: "nav:\n  - Home: index.md\n  - Timetable: timetable.md\n",
     },
     Check {
         id: Id::FootnoteMissing,

@@ -10,6 +10,9 @@ The first version.
 * The command `markmot check` reports the mistakes of a page, such as an empty link or a code block
   that is never closed. Some checks are off by default. `--format json` writes them for a program.
   `markmot explain` describes each check.
+* It also reports a link to a missing file, a link to a heading that another page does not have, and
+  an entry of a MkDocs menu whose page does not exist. It finds a table of contents with two entries
+  for one heading, and an address with a letter that only looks like a Latin one.
 * The command `markmot hook` formats the page an AI agent has just edited, and reports the mistakes
   that are left to the agent. It supports Claude Code, Codex and Gemini CLI. In Cursor, it only
   formats.
@@ -24,6 +27,8 @@ The first version.
 * Three settings: `line-width`, `bullet` and `blank-lines-before-heading`.
 * The Rust library has four functions. `check` returns the mistakes of a text. `format` formats a
   text. `format_page` also gives the lines left as written. `compare` only compares two texts.
+  `Repository` also checks the links between files. It reads the files through the `Files` you give
+  it.
 * `docs/automate.md` has settings to copy for AI agents, pre-commit, GitHub Actions and GitLab CI.
 * The extension for VS Code shows the mistakes of the page as you type, and formats the page.
   It contains markmot, and needs VS Code 1.91 or later.

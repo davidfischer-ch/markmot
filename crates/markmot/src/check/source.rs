@@ -11,6 +11,7 @@ use comrak::nodes::NodeValue;
 use comrak::{Arena, Options, parse_document};
 use regex::Regex;
 
+use super::page::without_entities;
 use crate::BYTE_ORDER_MARK;
 use crate::blocks::{self, IDENTIFIER, MAX_NESTING};
 use crate::flavor::{Containers, Flavor};
@@ -26,6 +27,9 @@ static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[ \t>]*(?:(?:[*+-]|[0-9]{1,9}[.)])[ \t]+)*\[([^\[\]]+)\]:[ \t]*(\S*)")
         .expect("a valid pattern")
 });
+/// A tag of the plugin include-markdown, which a site without mkdocs-macros does not hide.
+static INCLUDED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\{%-?\s*include\b").expect("a valid pattern"));
 /// The title of a front matter, in YAML, TOML or JSON.
 static TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?m)^\s*"?title"?\s*[:=]\s*\S"#).expect("a valid pattern"));
@@ -39,6 +43,8 @@ pub(super) struct Source {
     pub(super) typed: String,
     /// The byte range of each line, its line feed left out.
     pub(super) lines: Vec<Range<usize>>,
+    /// Whether it has a front matter.
+    pub(super) front_matter: bool,
     /// Whether its front matter gives a title.
     pub(super) titled: bool,
     /// The start of each line that may bring in blocks written elsewhere, in order: Jinja alone on
@@ -46,8 +52,9 @@ pub(super) struct Source {
     injected: Vec<usize>,
     /// The lines of each merge conflict left in it, its marks included, by their indexes.
     pub(super) conflicts: Vec<Range<usize>>,
-    /// The address of each link definition, by its label as `label` returns it.
-    pub(super) definitions: HashMap<String, String>,
+    /// The address of each link definition, by its label as `label` returns it; `None` when more
+    /// than a title follows it: the line is then a text, as in `[Ann]: first item`.
+    pub(super) definitions: HashMap<String, Option<String>>,
     /// The label of each footnote definition, as `label` returns it.
     pub(super) footnotes: HashSet<String>,
 }
@@ -104,6 +111,7 @@ impl Source {
             text: into_text(bytes),
             typed: text,
             lines,
+            front_matter: front > 0,
             titled,
             injected,
             conflicts,
@@ -207,7 +215,7 @@ fn injects(line: &str, on_site: bool) -> bool {
         || wrap::SNIPPET_LINE.is_match(content)
         || content.starts_with("{!")
         || IDENTIFIER.is_match(content)
-        || (on_site && content.starts_with(":::"))
+        || (on_site && (content.starts_with(":::") || INCLUDED.is_match(content)))
 }
 
 /// Return the lines of each fenced block of the page `text`, by their indexes, in order.
@@ -235,7 +243,10 @@ fn fenced_blocks(text: &str, containers: Containers) -> Vec<Range<usize>> {
 
 /// Return the address of each link definition of `lines` and the label of each footnote one, among
 /// those of the indexes `text_lines`. One in indented code counts: it may be in an admonition.
-fn definitions(lines: &[&str], text_lines: &[usize]) -> (HashMap<String, String>, HashSet<String>) {
+fn definitions(
+    lines: &[&str],
+    text_lines: &[usize],
+) -> (HashMap<String, Option<String>>, HashSet<String>) {
     let mut addresses = HashMap::new();
     let mut footnotes = HashSet::new();
     for &index in text_lines {
@@ -245,22 +256,26 @@ fn definitions(lines: &[&str], text_lines: &[usize]) -> (HashMap<String, String>
         if let Some(name) = captures[1].strip_prefix('^') {
             footnotes.insert(label(name));
         } else {
-            // The address may be on the next line.
-            let below = lines
-                .get(index + 1)
-                .and_then(|line| line.split_whitespace().next());
-            let address = match &captures[2] {
-                "" => below,
-                address => Some(address),
-            };
-            let Some(address) = address else {
+            let start = captures.get(2).map_or(0, |address| address.start());
+            let mut written = lines[index][start..].trim();
+            if written.is_empty() {
+                // The address may be on the next line.
+                written = lines.get(index + 1).map_or("", |line| line.trim());
+            }
+            if written.is_empty() {
                 continue;
+            }
+            let (address, rest) = match written.strip_prefix('<').and_then(|of| of.split_once('>'))
+            {
+                Some(parts) => parts,
+                None => written.split_once([' ', '\t']).unwrap_or((written, "")),
             };
-            let address = address.trim_start_matches('<').trim_end_matches('>');
+            let rest = rest.trim_start();
+            let alone = rest.is_empty() || rest.starts_with(['"', '\'', '(']);
             // The first definition of a label is the one that counts.
             addresses
                 .entry(label(&captures[1]))
-                .or_insert_with(|| address.to_owned());
+                .or_insert_with(|| alone.then(|| without_entities(address).into_owned()));
         }
     }
     (addresses, footnotes)
@@ -366,10 +381,12 @@ mod tests {
 
     #[test]
     fn the_definitions_are_those_outside_code() {
-        let text = "> - [A  b]: <x> 't'\n\n```\n[c]: y\n```\n\n    [^D]: note\n[a B]: z\n[e]:\n\n[f]:\n  g\n";
+        let text = "> - [A  b]: <x y> 't'\n\n```\n[c]: y\n```\n\n    [^D]: note\n[a B]: z\n[e]:\n\n\
+                    [f]:\n  g\n\n* [H]: i j\n";
         let source = source(text);
-        let expected = [("a b", "x"), ("f", "g")];
-        let expected = expected.map(|(label, address)| (label.to_owned(), address.to_owned()));
+        let expected = [("a b", Some("x y")), ("f", Some("g")), ("h", None)];
+        let expected =
+            expected.map(|(label, address)| (label.to_owned(), address.map(str::to_owned)));
         assert_eq!(source.definitions, expected.into());
         assert_eq!(source.footnotes, ["d".to_owned()].into());
     }

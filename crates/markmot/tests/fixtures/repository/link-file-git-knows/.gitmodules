@@ -1,0 +1,3 @@
+[submodule "one"]
+	path = libs/one
+	url = https://example.org/one.git

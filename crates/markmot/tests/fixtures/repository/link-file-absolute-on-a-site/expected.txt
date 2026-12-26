@@ -1,0 +1,1 @@
+docs/guide/a.md:1:21: link-file: the repository has no file docs/images/b.png; fix: write the path of a file that exists

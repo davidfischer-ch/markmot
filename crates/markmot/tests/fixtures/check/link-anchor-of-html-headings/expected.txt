@@ -1,0 +1,1 @@
+input.md:1:11: link-anchor: no heading of the page has the anchor #stop; fix: write the anchor of a heading of the page: its text in lower case, with - for each space

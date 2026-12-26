@@ -1,0 +1,7 @@
+site_name: The boat
+plugins:
+  - gen-files:
+      scripts: [gen.py]
+nav:
+  - Home: index.md
+  - API: api.md
