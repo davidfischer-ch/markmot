@@ -103,11 +103,13 @@ fn each(found: &BTreeMap<PathBuf, Vec<Finding>>) -> impl Iterator<Item = (&Path,
 /// Return a line for each of `found`.
 fn lines(found: &BTreeMap<PathBuf, Vec<Finding>>) -> String {
     each(found)
-        .map(|(path, finding)| {
-            let line = format!("{}:{finding}", path.display());
-            escaped(&line) + "\n"
-        })
+        .map(|(path, finding)| line(path, finding) + "\n")
         .collect()
+}
+
+/// Return the line of `finding`, a mistake of the page at `path`.
+pub(super) fn line(path: &Path, finding: &Finding) -> String {
+    escaped(&format!("{}:{finding}", path.display()))
 }
 
 /// Return the JSON array of `found`, an object a line.

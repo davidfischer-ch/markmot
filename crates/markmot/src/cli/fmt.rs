@@ -140,9 +140,7 @@ fn format_one(input: &Input, arguments: &Arguments, tally: &mut Tally) -> Result
         match replace(path, text, &formatted) {
             Ok(Outcome::Replaced) => {}
             Ok(Outcome::Overtaken) => {
-                warn(&format!(
-                    "{name}: changed while it was formatted; left as it is"
-                ));
+                warn(&overtaken(name));
                 tally.overtaken += 1;
                 return Ok(());
             }
@@ -179,8 +177,13 @@ fn text_of(name: &str, formatted: Formatted) -> String {
     formatted.text
 }
 
+/// Return the warning of the page `name` that another program changed.
+pub(super) fn overtaken(name: &str) -> String {
+    format!("{name}: changed while it was formatted; left as it is")
+}
+
 /// Return the warning of the page `name` left as written for `refusal`.
-fn describe(name: &str, refusal: &Refusal) -> String {
+pub(super) fn describe(name: &str, refusal: &Refusal) -> String {
     let line = refusal
         .line()
         .map_or_else(String::new, |line| format!(":{line}"));

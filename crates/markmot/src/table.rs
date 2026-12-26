@@ -302,7 +302,10 @@ mod tests {
         assert!(few.iter().all(|row| row.len() == few[0].len()));
         let many = table(5_000);
         let formatted = format(&many, LineWidth::OFF);
-        assert_eq!(length(&formatted), many.iter().map(|row| row.len()).sum());
+        assert_eq!(
+            length(&formatted),
+            many.iter().map(|row| row.len()).sum::<usize>()
+        );
     }
 
     #[test]

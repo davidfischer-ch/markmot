@@ -4,6 +4,7 @@
 //! page would change under `--check` or `--diff`, the page of the standard input cannot be
 //! formatted, a page changed on disk meanwhile, or a page has a mistake. 2: a file or a folder
 //! cannot be read or written, a setting or an argument is wrong, or the command stopped on a panic.
+//! `markmot hook` has its own exit codes, which the agent's tool reads.
 
 use std::ffi::OsString;
 use std::panic::{self, AssertUnwindSafe};
@@ -18,6 +19,7 @@ mod check;
 mod config;
 mod explain;
 mod fmt;
+mod hook;
 mod inputs;
 mod output;
 mod pages;
@@ -48,6 +50,9 @@ enum Command {
     Check(check::Arguments),
     /// Explain a check, with an example.
     Explain(explain::Arguments),
+    /// Format the page an AI agent has just edited, and report its mistakes to the agent. The agent's
+    /// tool runs this command, and sends JSON on the standard input.
+    Hook,
 }
 
 /// Run the command line `arguments`, the name of the command first, and return its exit code. What
@@ -78,6 +83,7 @@ fn run_unguarded(arguments: impl IntoIterator<Item = impl Into<OsString> + Clone
             Command::Fmt(arguments) => fmt::run(&arguments),
             Command::Check(arguments) => check::run(&arguments),
             Command::Explain(arguments) => explain::run(&arguments),
+            Command::Hook => hook::run(),
         },
         Err(error) => {
             // Nothing is left to report on once the standard error is closed.

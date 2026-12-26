@@ -1,5 +1,6 @@
 //! The files the command reads.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -65,18 +66,32 @@ fn read_folder(
         let kind = entry.file_type()?;
         let path = entry.path();
         if kind.is_dir() {
-            if !SKIPPED.iter().any(|name| entry.file_name() == *name) {
+            if !is_skipped(&entry.file_name()) {
                 folders.push(path);
             }
-        } else if kind.is_file()
-            && path
-                .extension()
-                .is_some_and(|extension| EXTENSIONS.iter().any(|known| extension == *known))
-        {
+        } else if kind.is_file() && is_page(&path) {
             pages.push(path);
         }
     }
     Ok(())
+}
+
+/// Return whether a walk leaves out the folder `name`.
+pub(crate) fn is_skipped(name: &OsStr) -> bool {
+    SKIPPED.iter().any(|skipped| name == *skipped)
+}
+
+/// Return whether `path` has the extension of a page.
+pub(crate) fn is_page(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| EXTENSIONS.iter().any(|known| extension == *known))
+}
+
+/// Return the root of the repository that holds `folder`, if there is one.
+pub(crate) fn repository_of(folder: &Path) -> Option<&Path> {
+    folder
+        .ancestors()
+        .find(|folder| folder.join(".git").exists())
 }
 
 /// Return the folder `path` names, its links followed: `path` itself, or the one of a page.

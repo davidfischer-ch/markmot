@@ -3,73 +3,120 @@
 Copy an example into your repository. For an AI agent or pre-commit,
 [install markmot](../README.md#install) first. The GitHub and GitLab checks install it themselves.
 
-| To format                         | Use                                            |
-|-----------------------------------|------------------------------------------------|
-| what an AI agent has just written | [Claude Code or Cursor], [opencode], [another] |
-| what you are about to commit      | [pre-commit]                                   |
+| To format                         | Use                                                                   |
+|-----------------------------------|-----------------------------------------------------------------------|
+| what an AI agent has just written | [Claude Code], [Codex], [Cursor], [Gemini CLI], [opencode], [another] |
+| what you are about to commit      | [pre-commit]                                                          |
 
-To refuse a page that is not formatted, add a check in [GitHub Actions] or [GitLab CI].
+To refuse a page that is not formatted or has a mistake, add a check in [GitHub Actions] or [GitLab
+CI].
 
 Your [settings](../README.md#settings) stay in `markmot.toml` or `pyproject.toml`.
 All the tools below use them. In the commands, replace `docs README.md` with your own folders and
 files.
 
 
-## Claude Code and Cursor
+## Claude Code
 
-Both can run a script after each edit. The script below formats the page, if it is one of your
-repository. It needs [jq](https://jqlang.org/), and works on Linux and macOS.
+Add this to `.claude/settings.json`:
 
-1. Save it as `scripts/markmot-hook.sh`, then run `chmod +x scripts/markmot-hook.sh`:
-
-    ```sh
-    #!/bin/sh
-    # Format the page an agent has just edited. The agent sends its path as JSON.
-    # Follow the links first: a page outside the repository is left alone.
-    file=$(realpath "$(jq -r '.tool_input.file_path // .file_path')") || exit 0
-    root=$(cd "$(dirname "$0")/.." && pwd -P)
-    case "$file" in
-      "$root"/.github/* | "$root"/.gitlab/*) ;;
-      "$root"/*.md | "$root"/*.markdown) markmot fmt "$file" ;;
-    esac
-    ```
-
-2. For Claude Code, add this to `.claude/settings.json`:
-
-    ```json
-    {
-      "hooks": {
-        "PostToolUse": [
-          {
-            "matcher": "Edit|Write",
-            "hooks": [
-              {
-                "type": "command",
-                "command": "${CLAUDE_PROJECT_DIR}/scripts/markmot-hook.sh",
-                "args": []
-              }
-            ]
-          }
-        ]
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [{ "type": "command", "command": "markmot", "args": ["hook"] }]
       }
-    }
-    ```
+    ]
+  }
+}
+```
 
-3. For Cursor, add this to `.cursor/hooks.json`:
+After each edit, Claude Code runs `markmot hook`. The page is formatted, and Claude reads the
+mistakes that are left. [What the agent reads] shows an example.
 
-    ```json
-    {
-      "version": 1,
-      "hooks": {
-        "afterFileEdit": [{ "command": "scripts/markmot-hook.sh" }]
+
+## Cursor
+
+Add this to `.cursor/hooks.json`:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "afterFileEdit": [{ "command": "markmot hook" }]
+  }
+}
+```
+
+The page is formatted, but the agent does not read its mistakes: Cursor gives an `afterFileEdit`
+hook no way to send a message to the agent. To have the mistakes corrected, add this to `AGENTS.md`:
+
+```markdown
+After you change a Markdown page, run `markmot check <page>` and correct the mistakes of your text.
+```
+
+
+## Codex
+
+Add this to `.codex/hooks.json`, then run `/hooks` in Codex to approve the hook:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [{ "type": "command", "command": "markmot hook" }]
       }
-    }
-    ```
+    ]
+  }
+}
+```
 
-If markmot cannot read a page or a setting, Claude Code shows the error to Claude.
-Claude does not see the warning about a page or a block left as written.
+Codex can change several pages at once. Each one is formatted, and Codex reads the mistakes of all.
 
-The templates of GitHub and GitLab are left alone, because every line break shows in an issue.
+
+## Gemini CLI
+
+Add this to `.gemini/settings.json`:
+
+```json
+{
+  "hooks": {
+    "AfterTool": [
+      {
+        "matcher": "write_file|replace",
+        "hooks": [{ "type": "command", "command": "markmot hook" }]
+      }
+    ]
+  }
+}
+```
+
+The page is formatted, and Gemini reads the mistakes that are left.
+
+
+## What the agent reads
+
+When a mistake is left, Claude, Codex and Gemini read a message like this one:
+
+```text
+Correct the mistakes in the text you have just written, and leave the others:
+/home/me/site/docs/trip.md:11:1: image-description: the image has no description; fix: write between the brackets what it shows
+```
+
+* The lines are those of `markmot check`. [Find mistakes](check.md) lists the checks.
+* The message shows 20 mistakes at most. It then gives the command that prints them all.
+* When nothing is wrong, the agent reads nothing.
+* Each line has 300 characters at most. A longer one is cut, and `…` shows where.
+* The message does not explain how to [leave out a mistake](check.md#leave-out-a-mistake-in-a-page).
+  If an agent knows how, it can hide a mistake instead of correcting it.
+* The message also reports when a setting is wrong, or when the page cannot be read or written.
+  In Cursor, you find that error in the output of the hooks.
+
+[The command](command.md#markmot-hook) lists the pages that the hook leaves alone.
 
 The hook does not run when an agent writes a page with a shell command. [pre-commit] formats that
 page when you commit.
@@ -91,7 +138,8 @@ Add this to `opencode.json`:
 }
 ```
 
-opencode also formats the templates of GitHub and GitLab.
+The page is formatted, but the agent does not read its mistakes. opencode also formats the templates
+of GitHub and GitLab, where every line break shows in an issue.
 
 This turns on the formatters that come with opencode as well. If your project uses Prettier, give it
 a list of extensions without `.md`, because opencode stops at the first formatter that works:
@@ -106,15 +154,16 @@ a list of extensions without `.md`, because opencode stops at the first formatte
 If your agent can run a command when it finishes, give it this command:
 
 ```sh
-markmot fmt docs README.md
+markmot fmt docs README.md && markmot check docs README.md
 ```
 
-Pages that are already formatted do not change.
+Pages that are already formatted do not change. `markmot check` prints the mistakes that are left.
 
 Otherwise, tell it in the file of instructions it reads, such as `AGENTS.md` or `CLAUDE.md`:
 
 ```markdown
 Format every Markdown page you change with `markmot fmt <page>`, and keep the result as it is.
+Then run `markmot check <page>`, and correct the mistakes of the text you have written.
 ```
 
 An agent can forget an instruction. A hook runs after every edit.
@@ -135,9 +184,16 @@ repos:
         language: system
         files: \.(md|markdown)$
         exclude: ^\.(github|gitlab)/
+      - id: markmot-check
+        name: markmot check
+        entry: markmot check --
+        language: system
+        files: \.(md|markdown)$
+        exclude: ^\.(github|gitlab)/
 ```
 
-When a page changes, pre-commit stops the commit. Add the page again, then commit.
+When a page changes or has a mistake, pre-commit stops the commit. Correct the mistakes, add the
+page again, then commit.
 
 
 ## GitHub Actions
@@ -159,9 +215,11 @@ jobs:
       - uses: actions/checkout@v7
       - run: cargo install --locked --git https://github.com/davidfischer-ch/markmot markmot
       - run: markmot fmt --diff docs README.md
+      - run: markmot check docs README.md
 ```
 
-`--diff` shows what would change. The check fails if a page would change or cannot be formatted.
+`--diff` shows what would change. The job fails if a page would change, cannot be formatted or has a
+mistake.
 
 
 ## GitLab CI
@@ -174,11 +232,16 @@ markmot:
   script:
     - cargo install --locked --git https://github.com/davidfischer-ch/markmot markmot
     - markmot fmt --diff docs README.md
+    - markmot check docs README.md
 ```
 
 [another]: #another-agent
-[Claude Code or Cursor]: #claude-code-and-cursor
+[Claude Code]: #claude-code
+[Codex]: #codex
+[Cursor]: #cursor
+[Gemini CLI]: #gemini-cli
 [GitHub Actions]: #github-actions
 [GitLab CI]: #gitlab-ci
 [opencode]: #opencode
 [pre-commit]: #pre-commit
+[What the agent reads]: #what-the-agent-reads

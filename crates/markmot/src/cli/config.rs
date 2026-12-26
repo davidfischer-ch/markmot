@@ -198,8 +198,17 @@ impl Layouts {
     /// Return the layouts of a run, `choices` taking precedence over any file.
     pub(crate) fn new(choices: Choices) -> Self {
         Self {
-            choices,
             current: env::current_dir().and_then(fs::canonicalize).ok(),
+            ..Self::in_folder(None, choices)
+        }
+    }
+
+    /// Return the layouts of a run that takes `current`, a path without a link, as the current
+    /// folder, `choices` taking precedence over any file.
+    pub(crate) fn in_folder(current: Option<PathBuf>, choices: Choices) -> Self {
+        Self {
+            choices,
+            current,
             settings: Read::new(),
             sites: Read::new(),
         }
@@ -211,9 +220,7 @@ impl Layouts {
     /// the nearest `mkdocs.yml` sets, as a page outside the site when the folder of its pages does
     /// not hold them; the defaults without them.
     pub(crate) fn of(&mut self, folder: &Path, named: &Path) -> Result<Layout, Broken> {
-        let repository = folder
-            .ancestors()
-            .find(|folder| folder.join(".git").exists());
+        let repository = pages::repository_of(folder);
         let current = self
             .current
             .as_deref()

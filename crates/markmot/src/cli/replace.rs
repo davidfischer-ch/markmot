@@ -23,17 +23,26 @@ pub(crate) enum Outcome {
 /// The page is compared with `before` right before the rename: a change made after that comparison,
 /// in the time of one rename, is lost.
 pub(crate) fn replace(path: &Path, before: &str, after: &str) -> io::Result<Outcome> {
-    let target = fs::canonicalize(path)?;
+    replace_resolved(&fs::canonicalize(path)?, before, after)
+}
+
+/// Replace the page at `target`, a path without a link, as `replace` does. A path that leads
+/// elsewhere by now, one of its folders swapped for a link, is an error.
+pub(crate) fn replace_resolved(target: &Path, before: &str, after: &str) -> io::Result<Outcome> {
+    leads_to_itself(target)?;
     // Opened for writing, never written: the rename alone would replace a read-only page.
-    let page = OpenOptions::new().write(true).open(&target)?;
+    let page = OpenOptions::new().write(true).open(target)?;
     let metadata = page.metadata()?;
     refuse_hard_links(&metadata)?;
-    let temporary = temporary_beside(&target);
+    let temporary = temporary_beside(target);
     let outcome = write_new(&temporary, &page, &metadata, after).and_then(|()| {
-        if fs::read(&target)? != before.as_bytes() {
+        // Once the new file is known to be in the folder of `target`, a folder swapped later on holds
+        // no file of that name, and the rename fails.
+        leads_to_itself(&temporary)?;
+        if fs::read(target)? != before.as_bytes() {
             return Ok(Outcome::Overtaken);
         }
-        fs::rename(&temporary, &target)?;
+        fs::rename(&temporary, target)?;
         Ok(Outcome::Replaced)
     });
     if !matches!(outcome, Ok(Outcome::Replaced)) {
@@ -41,6 +50,14 @@ pub(crate) fn replace(path: &Path, before: &str, after: &str) -> io::Result<Outc
         let _ = fs::remove_file(&temporary);
     }
     outcome
+}
+
+/// Return an error when `path`, once resolved, is another one.
+fn leads_to_itself(path: &Path) -> io::Result<()> {
+    if fs::canonicalize(path)? == path {
+        return Ok(());
+    }
+    Err(io::Error::other("a link on its path now leads elsewhere"))
 }
 
 /// Return an error when the page of `metadata` has several hard links.
@@ -335,6 +352,23 @@ mod tests {
         assert_eq!(fs::read_link(&link).unwrap(), Path::new("page.md"));
         assert_eq!(fs::read_to_string(folder.join("page.md")).unwrap(), "after");
         assert_eq!(take_names(&folder), ["link.md", "page.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_page_whose_folder_became_a_link_is_left_alone() {
+        use std::os::unix::fs::symlink;
+
+        let folder = fs::canonicalize(folder("swapped")).unwrap();
+        let outside = folder.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("page.md"), "before").unwrap();
+        symlink(&outside, folder.join("docs")).unwrap();
+        let page = folder.join("docs/page.md");
+        assert!(replace_resolved(&page, "before", "after").is_err());
+        assert_eq!(fs::read_to_string(&page).unwrap(), "before");
+        assert_eq!(take_names(&outside), ["page.md"]);
+        assert_eq!(take_names(&folder), ["docs"]);
     }
 
     #[cfg(unix)]

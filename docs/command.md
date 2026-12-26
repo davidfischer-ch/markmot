@@ -1,7 +1,7 @@
 # The command
 
-This page is about `markmot fmt`. [Find mistakes](check.md) covers `markmot check`, which reads the
-same files and the same settings.
+This page is about `markmot fmt`, and [`markmot hook`](#markmot-hook) at the end.
+[Find mistakes](check.md) covers `markmot check`, which reads the same files and the same settings.
 
 
 ## Exit codes
@@ -25,9 +25,8 @@ When one file cannot be read, markmot reports it and formats the others.
 * `.gitignore` is not read.
 * `.git`, `.github`, `.gitlab`, `.venv`, `venv`, `node_modules` and `target` are skipped.
 
-A file or a folder you name yourself is always formatted, even one of these. A hook names each file.
-In [the examples](automate.md), the script for Claude Code and Cursor and the pre-commit hook leave
-the GitHub and GitLab templates out.
+A file or a folder you name yourself is always formatted, even one of these. pre-commit names each
+file: [its example](automate.md#pre-commit) leaves the GitHub and GitLab templates out.
 
 
 ## How a file is replaced
@@ -71,7 +70,7 @@ Without a `mkdocs.yml`, markmot allows all four extensions and uses the default 
 | With the macros plugin                      | It leaves the page as written |
 | With a `mkdocs.yml` without that plugin     | It treats all braces as text  |
 
-markmot reads no environment variable. For `!ENV [NAME, default]`, it uses the default.
+markmot does not read the variable of `!ENV [NAME, default]`. It uses the default.
 If there is no default and the page depends on the value, it reports an error.
 
 
@@ -87,3 +86,42 @@ These are errors:
 * the name of a check that does not exist;
 * a symbolic link to a file that does not exist;
 * a file outside the repository, reached through a symbolic link or `INHERIT`.
+
+
+## `markmot hook`
+
+An AI agent's tool runs this command after each edit. [Run markmot automatically](automate.md) has
+the settings of each tool. The command takes no argument: it reads the JSON that the tool sends on
+the standard input.
+
+It formats the page as `markmot fmt` does, then looks for mistakes as `markmot check` does.
+The JSON is enough to recognize the tool, and the command answers in the way that this tool reads:
+
+| Tool        | Event           | When a mistake is left                                   |
+|-------------|-----------------|----------------------------------------------------------|
+| Claude Code | `PostToolUse`   | A message on the standard error, and the exit code 2     |
+| Codex       | `PostToolUse`   | A message in JSON on the standard output, and the code 0 |
+| Cursor      | `afterFileEdit` | Nothing, and the code 0: Cursor takes no message here    |
+| Gemini CLI  | `AfterTool`     | A message in JSON on the standard output, and the code 0 |
+
+The edit is already done when the command runs. No exit code undoes it or stops the agent.
+
+The command prints nothing and exits with 0 when no mistake is left. It does the same, and changes
+nothing, when the file:
+
+* does not end with `.md` or `.markdown`, or is a link to a file that does not;
+* is outside the project, once the symbolic links are followed;
+* is in a folder that `markmot fmt` skips, such as `.github` or `node_modules`;
+* no longer exists.
+
+The project is the repository that holds the folder the agent works in. Outside a repository, it is
+that folder. The agent's tool can give several folders: in `CLAUDE_PROJECT_DIR`,
+`CURSOR_PROJECT_DIR` or `GEMINI_PROJECT_DIR`, and in the JSON. A page in one of these projects is
+formatted.
+
+When a page cannot be formatted, the agent gets a message only if it can correct the cause, such as
+a Jinja tag that is never closed.
+
+The exit code is 1, with one line on the standard error, when the JSON cannot be understood.
+In Cursor, it is also 1 when a setting is wrong, or when the page cannot be read or written.
+The other tools give that error to the agent, in the same way as a mistake.

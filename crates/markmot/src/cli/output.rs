@@ -45,6 +45,22 @@ pub(super) fn warn(message: &str) {
     let _ = writeln!(io::stderr(), "markmot: {}", escaped(message));
 }
 
+/// Write `lines`, whose control characters are escaped, to the standard error as they are.
+pub(super) fn write_lines(lines: &str) {
+    // Nothing is left to report on once the standard error is closed.
+    let _ = writeln!(io::stderr(), "{lines}");
+}
+
+/// Return the first characters of `text`, `limit` at most, the last one a `…` when some are left out.
+pub(super) fn cut(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut kept: String = text.chars().take(limit.saturating_sub(1)).collect();
+    kept.push('…');
+    kept
+}
+
 /// Return `count` with `noun` after it, in the plural unless there is one.
 pub(super) fn counted(count: usize, noun: &str) -> String {
     match count {

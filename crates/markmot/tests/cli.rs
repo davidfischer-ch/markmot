@@ -9,6 +9,8 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use serde_json::{Value, json};
+
 /// A page the formatter changes.
 const UNFORMATTED: &str = "a   b\n";
 /// The same page formatted.
@@ -1150,4 +1152,452 @@ fn check_stops_without_a_message_when_its_output_is_closed() {
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(stderr(&output), "");
+}
+
+/// A page with a list nested by two spaces, and an image without a description.
+const WRITTEN: &str = "# A\n\n- b\n  - c\n\n![](a.png)\n";
+/// The same page formatted.
+const TIDIED: &str = "# A\n\n* b\n    * c\n\n![](a.png)\n";
+/// What `markmot check` prints of `TIDIED`, after its path.
+const LEFT: &str = "6:1: image-description: the image has no description; fix: write between the \
+                    brackets what it shows";
+
+/// What an agent reads above the errors.
+const FAILED: &str = "markmot could not format or check a page. If your edit is the cause, \
+                      correct it. If not, report this error to the user:\n";
+
+/// Run `markmot hook` in `folder` on the JSON `sent`, with only the environment `variables` of a
+/// tool.
+fn hook_with(folder: &Path, sent: &Value, variables: &[(&str, &Path)]) -> Output {
+    let mut command = markmot(&["hook"]);
+    for tool in ["CLAUDE", "CURSOR", "GEMINI"] {
+        command.env_remove(format!("{tool}_PROJECT_DIR"));
+    }
+    command.envs(variables.iter().copied());
+    feed(&mut command, folder, &sent.to_string())
+}
+
+/// Run `markmot hook` in `folder` on the JSON `sent`.
+fn hook(folder: &Path, sent: &Value) -> Output {
+    hook_with(folder, sent, &[])
+}
+
+/// Return the JSON of Claude Code, working in `cwd`, once it has written `page`.
+fn claude(cwd: &Path, page: &Path) -> Value {
+    json!({
+        "session_id": "abc123",
+        "transcript_path": "/Users/me/.claude/projects/a/00893aaf.jsonl",
+        "cwd": cwd,
+        "permission_mode": "default",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Write",
+        "tool_input": { "file_path": page, "content": "file content" },
+        "tool_response": { "filePath": page, "type": "create" },
+        "tool_use_id": "toolu_01ABC123",
+        "duration_ms": 12
+    })
+}
+
+/// Return the JSON of Cursor, `root` open in it, once its agent has edited `page`.
+fn cursor(root: &Path, page: &Path) -> Value {
+    json!({
+        "conversation_id": "a",
+        "generation_id": "b",
+        "model": "c",
+        "hook_event_name": "afterFileEdit",
+        "cursor_version": "1.7.2",
+        "workspace_roots": [root],
+        "user_email": null,
+        "transcript_path": null,
+        "file_path": page,
+        "edits": [{ "old_string": "a", "new_string": "b" }]
+    })
+}
+
+/// Return the JSON of Gemini CLI, working in `cwd`, once it has written `page`.
+fn gemini(cwd: &Path, page: &Path) -> Value {
+    json!({
+        "session_id": "a",
+        "transcript_path": "/a/b.json",
+        "cwd": cwd,
+        "hook_event_name": "AfterTool",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "tool_name": "write_file",
+        "tool_input": { "file_path": page, "content": "file content" },
+        "tool_response": { "llmContent": "a", "returnDisplay": "b" }
+    })
+}
+
+/// Return the JSON of Codex, working in `cwd`, once it has applied `patch`.
+fn codex(cwd: &Path, patch: &str) -> Value {
+    json!({
+        "session_id": "a",
+        "transcript_path": null,
+        "cwd": cwd,
+        "hook_event_name": "PostToolUse",
+        "model": "b",
+        "turn_id": "c",
+        "permission_mode": "default",
+        "tool_name": "apply_patch",
+        "tool_use_id": "d",
+        "tool_input": { "command": patch },
+        "tool_response": "Done!"
+    })
+}
+
+/// Return what an agent reads about `page`, which holds `TIDIED`.
+fn told(page: &Path) -> String {
+    format!(
+        "Correct the mistakes in the text you have just written, and leave the others:\n{}:{LEFT}",
+        page.display()
+    )
+}
+
+/// Check that `output` is that of a hook with nothing to say.
+fn is_silent(output: &Output) {
+    let printed = (output.status.code(), stdout(output), stderr(output));
+    assert_eq!(printed, (Some(0), String::new(), String::new()));
+}
+
+/// Return the JSON a hook that exits with 0 prints.
+fn answer(output: &Output) -> Value {
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stderr(output), "");
+    serde_json::from_str(&stdout(output)).unwrap()
+}
+
+#[test]
+fn hook_formats_the_page_of_claude_code_and_reports_its_mistakes() {
+    let root = folder("hook-claude");
+    let page = file(&root, "my docs/a.md", WRITTEN);
+    let output = hook(&root, &claude(&root, &page));
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), told(&page) + "\n");
+    assert_eq!(read(&page), TIDIED);
+}
+
+#[test]
+fn hook_is_silent_once_the_mistakes_are_corrected_or_left_out() {
+    let root = folder("hook-corrected");
+    let page = file(&root, "a.md", &WRITTEN.replace("![]", "![a map]"));
+    is_silent(&hook(&root, &claude(&root, &page)));
+    assert_eq!(read(&page), TIDIED.replace("![]", "![a map]"));
+    let ignored = "<!-- markmot-ignore image-description -->\n\n![]";
+    let page = file(&root, "b.md", &TIDIED.replace("![]", ignored));
+    is_silent(&hook(&root, &claude(&root, &page)));
+}
+
+#[test]
+fn hook_formats_the_page_of_cursor_which_takes_no_message_after_an_edit() {
+    let root = folder("hook-cursor");
+    let page = file(&root, "a.md", WRITTEN);
+    is_silent(&hook(&root, &cursor(&root, &page)));
+    assert_eq!(read(&page), TIDIED);
+    // Cursor also runs the hooks of Claude Code, and blocks a tool call on the exit code 2.
+    let mut sent = claude(&root, &page);
+    sent["cursor_version"] = json!("1.7.2");
+    is_silent(&hook(&root, &sent));
+}
+
+#[test]
+fn hook_reports_the_mistakes_to_gemini_in_json() {
+    let root = folder("hook-gemini");
+    let page = file(&root, "a.md", WRITTEN);
+    // The path can be relative to the current folder.
+    let output = hook(&root, &gemini(&root, Path::new("a.md")));
+    let expected = json!({ "hookSpecificOutput": {
+        "hookEventName": "AfterTool", "additionalContext": told(&page)
+    } });
+    assert_eq!(answer(&output), expected);
+    assert_eq!(read(&page), TIDIED);
+}
+
+#[test]
+fn hook_formats_every_page_of_a_codex_patch() {
+    let root = folder("hook-codex");
+    let docs = root.join("docs");
+    let first = file(&docs, "a.md", WRITTEN);
+    let second = file(&docs, "b.md", UNFORMATTED);
+    let code = file(&docs, "c.txt", UNFORMATTED);
+    let patch = "*** Begin Patch\n*** Add File: a.md\n+# A\n*** Update File: b.md\n@@\n-a\n+a   b\n\
+                 *** Update File: c.txt\n@@\n-a\n+a   b\n*** Delete File: d.md\n*** End Patch\n";
+    let output = hook(&root, &codex(&docs, patch));
+    let expected = json!({ "hookSpecificOutput": {
+        "hookEventName": "PostToolUse", "additionalContext": told(&first)
+    } });
+    assert_eq!(answer(&output), expected);
+    assert_eq!(read(&first), TIDIED);
+    assert_eq!(read(&second), FORMATTED);
+    assert_eq!(read(&code), UNFORMATTED);
+}
+
+#[test]
+fn hook_leaves_alone_what_is_no_page_of_the_project() {
+    let root = folder("hook-others");
+    let outside = file(&folder("hook-outside"), "a.md", WRITTEN);
+    let pages = [
+        "a.txt",
+        "README",
+        ".github/a.md",
+        ".gitlab/issue_templates/a.md",
+        "web/node_modules/b/a.md",
+    ]
+    .map(|name| file(&root, name, WRITTEN));
+    for page in pages.iter().chain([&outside]) {
+        for sent in [
+            claude(&root, page),
+            cursor(&root, page),
+            gemini(&root, page),
+        ] {
+            is_silent(&hook(&root, &sent));
+        }
+        assert_eq!(read(page), WRITTEN, "{}", page.display());
+    }
+    is_silent(&hook(&root, &claude(&root, &root.join("gone/a.md"))));
+    let shell = json!({
+        "hook_event_name": "PostToolUse", "cwd": root,
+        "tool_name": "Bash", "tool_input": { "command": "ls a.md" }
+    });
+    is_silent(&hook(&root, &shell));
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_follows_a_link_before_it_compares_the_page_with_the_project() {
+    use std::os::unix::fs::symlink;
+
+    let root = folder("hook-link");
+    let outside = file(&folder("hook-link-outside"), "docs/a.md", WRITTEN);
+    symlink(&outside, root.join("page.md")).unwrap();
+    symlink(outside.parent().unwrap(), root.join("docs")).unwrap();
+    for name in ["page.md", "docs/a.md"] {
+        is_silent(&hook(&root, &claude(&root, &root.join(name))));
+    }
+    assert_eq!(read(&outside), WRITTEN);
+    // The project itself can be reached through a link.
+    let page = file(&root, "b.md", UNFORMATTED);
+    let link = root.with_file_name("hook-link-to-root");
+    let _ = fs::remove_file(&link);
+    symlink(&root, &link).unwrap();
+    is_silent(&hook(&root, &claude(&link, &link.join("b.md"))));
+    assert_eq!(read(&page), FORMATTED);
+}
+
+#[test]
+fn hook_takes_the_repository_around_the_current_folder_as_the_project() {
+    let root = folder("hook-subfolder");
+    let docs = root.join("docs");
+    file(&root, "docs/b.md", FORMATTED);
+    file(&root, "markmot.toml", "bullet = \"-\"\n");
+    let page = file(&root, "a.md", "* a   b\n");
+    is_silent(&hook(&docs, &claude(&docs, &page)));
+    assert_eq!(read(&page), "- a b\n");
+}
+
+/// Outside a repository, the project is the folder the tool names, and holds the settings.
+#[test]
+fn hook_takes_the_folder_of_the_project_from_the_tool() {
+    let elsewhere = folder("hook-variable");
+    let root = std::env::temp_dir().join(format!("markmot-hook-{}", std::process::id()));
+    file(&root, "markmot.toml", "bullet = \"-\"\n");
+    let page = root.join("docs/a.md");
+    let tools = [
+        ("CLAUDE_PROJECT_DIR", claude(&elsewhere, &page)),
+        ("CURSOR_PROJECT_DIR", cursor(&elsewhere, &page)),
+        ("GEMINI_PROJECT_DIR", gemini(&elsewhere, &page)),
+    ];
+    let texts = tools.map(|(variable, sent)| {
+        file(&root, "docs/a.md", "* a   b\n");
+        let without = hook(&elsewhere, &sent);
+        let before = read(&page);
+        let with = hook_with(&elsewhere, &sent, &[(variable, &root)]);
+        (without, before, with, read(&page))
+    });
+    fs::remove_dir_all(&root).unwrap();
+    for (without, before, with, after) in texts {
+        is_silent(&without);
+        is_silent(&with);
+        assert_eq!((before.as_str(), after.as_str()), ("* a   b\n", "- a b\n"));
+    }
+}
+
+#[test]
+fn hook_shows_twenty_mistakes_and_the_command_that_prints_them_all() {
+    let root = folder("hook-many");
+    let page = file(&root, "a.md", &"![](a.png)\n\n".repeat(32));
+    let output = hook(&root, &claude(&root, &page));
+    let errors = stderr(&output);
+    let lines: Vec<&str> = errors.lines().collect();
+    assert_eq!(lines.len(), 22, "{errors}");
+    let rest = "12 more mistakes not shown. This command prints them all: markmot check ";
+    assert!(lines[21].starts_with(rest), "{errors}");
+    assert!(lines[21].contains("a.md"), "{errors}");
+    // An agent that reads of the comment may hide a mistake instead of correcting it.
+    assert!(!errors.contains("markmot-ignore"), "{errors}");
+}
+
+#[test]
+fn hook_reports_a_page_left_as_written_only_when_its_author_can_correct_it() {
+    let root = folder("hook-refused");
+    file(
+        &root,
+        "markmot.toml",
+        "[check]\ndisable = [\"html-markdown\"]\n",
+    );
+    let page = file(&root, "a.md", &refused());
+    is_silent(&hook(&root, &claude(&root, &page)));
+    file(&root, "mkdocs.yml", "site_name: a\nplugins:\n  - macros\n");
+    let page = file(&root, "docs/b.md", "a   b {{ c\n");
+    let output = hook(&root, &claude(&root, &page));
+    assert_eq!(output.status.code(), Some(2));
+    let errors = stderr(&output);
+    let expected = format!("{}:1: its Jinja cannot be read", page.display());
+    assert!(errors.contains(&expected), "{errors}");
+}
+
+#[test]
+fn hook_reports_a_page_or_a_setting_it_cannot_read() {
+    let root = folder("hook-wrong");
+    let latin = root.join("latin.md");
+    fs::write(&latin, b"caf\xe9\n").unwrap();
+    let page = file(&root, "docs/a.md", WRITTEN);
+    file(&root, "docs/markmot.toml", "bullet = \"+\"\n");
+    for (page, reason) in [
+        (&latin, "latin.md: not UTF-8 text"),
+        (&page, "markmot.toml:1: "),
+    ] {
+        let output = hook(&root, &claude(&root, page));
+        assert_eq!(output.status.code(), Some(2));
+        let errors = stderr(&output);
+        assert!(errors.starts_with(FAILED), "{errors}");
+        assert!(errors.contains(reason), "{errors}");
+        let context = answer(&hook(&root, &gemini(&root, page))).to_string();
+        assert!(context.contains(reason), "{context}");
+        let output = hook(&root, &cursor(&root, page));
+        assert_eq!(
+            (output.status.code(), stdout(&output)),
+            (Some(1), String::new())
+        );
+        assert!(stderr(&output).contains(reason), "{}", stderr(&output));
+    }
+    assert_eq!(read(&page), WRITTEN);
+}
+
+#[test]
+fn hook_exits_with_1_and_one_line_on_json_it_does_not_understand() {
+    let root = folder("hook-json");
+    let page = file(&root, "a.md", WRITTEN);
+    let mut other = claude(&root, &page);
+    other["hook_event_name"] = json!("Stop");
+    let texts = ["", "a", "[]", "{}", "{\"hook_event_name\": \"AfterTool\"}"];
+    for text in texts
+        .map(str::to_owned)
+        .into_iter()
+        .chain([other.to_string()])
+    {
+        let output = feed(&mut markmot(&["hook"]), &root, &text);
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        let errors = stderr(&output);
+        assert!(
+            errors.starts_with("markmot: the JSON of the hook "),
+            "{errors}"
+        );
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+    }
+    assert_eq!(read(&page), WRITTEN);
+    // Some programs on Windows write a byte order mark first.
+    let marked = format!("\u{feff}{}", claude(&root, &page));
+    let output = feed(&mut markmot(&["hook"]), &root, &marked);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(read(&page), TIDIED);
+}
+
+/// Claude Code keeps the folder it started in as the project when Claude enters a worktree.
+#[test]
+fn hook_formats_a_page_of_the_worktree_the_agent_works_in() {
+    let main = folder("hook-main");
+    let worktree = folder("hook-worktree");
+    let page = file(&worktree, "a.md", UNFORMATTED);
+    let sent = claude(&worktree, &page);
+    let variables = [("CLAUDE_PROJECT_DIR", main.as_path())];
+    is_silent(&hook_with(&worktree, &sent, &variables));
+    assert_eq!(read(&page), FORMATTED);
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_leaves_alone_a_link_to_a_file_that_is_no_page() {
+    let root = folder("hook-link-to-text");
+    let notes = file(&root, "notes.txt", WRITTEN);
+    std::os::unix::fs::symlink(&notes, root.join("l.md")).unwrap();
+    is_silent(&hook(&root, &claude(&root, &root.join("l.md"))));
+    assert_eq!(read(&notes), WRITTEN);
+}
+
+/// The text of a page is anyone's: it reaches the agent in short lines alone.
+#[test]
+fn hook_cuts_the_long_lines_it_reports() {
+    let root = folder("hook-long");
+    let labels = (10..30).map(|number| format!("See [a][{}{number}]\n\n", "é".repeat(900)));
+    let page = file(&root, "a.md", &labels.collect::<String>());
+    let errors = stderr(&hook(&root, &claude(&root, &page)));
+    let lines: Vec<&str> = errors.lines().skip(1).collect();
+    assert_eq!(lines.len(), 20, "{errors}");
+    for line in lines {
+        assert!(line.contains(": reference-missing: "), "{line}");
+        assert!(line.contains("…; fix: "), "{line}");
+        assert!(line.chars().count() <= 300, "{line}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_checks_a_page_it_cannot_write() {
+    let root = folder("hook-unwritten");
+    let page = file(&root, "a.md", WRITTEN);
+    fs::hard_link(&page, root.join("b.md")).unwrap();
+    let errors = stderr(&hook(&root, &claude(&root, &page)));
+    let mistake = format!("{}\n{FAILED}{}: ", told(&page), page.display());
+    assert!(errors.starts_with(&mistake), "{errors}");
+    assert!(errors.contains("several hard links"), "{errors}");
+    assert_eq!(read(&page), WRITTEN);
+}
+
+#[test]
+fn hook_reports_a_project_whose_folder_does_not_exist() {
+    let root = folder("hook-no-project");
+    let page = file(&root, "a.md", UNFORMATTED);
+    let output = hook(&root, &claude(&root.join("gone"), &page));
+    assert_eq!(output.status.code(), Some(2));
+    let errors = stderr(&output);
+    assert!(errors.starts_with(FAILED), "{errors}");
+    assert!(
+        errors.contains("no folder of its project exists"),
+        "{errors}"
+    );
+    assert_eq!(read(&page), UNFORMATTED);
+}
+
+#[test]
+fn hook_reports_the_mistakes_of_a_page_named_twice_once() {
+    let root = folder("hook-twice");
+    let page = file(&root, "a.md", TIDIED);
+    let patch = "*** Begin Patch\n*** Update File: a.md\n@@\n-a\n+b\n\
+                 *** Update File: ./a.md\n@@\n-c\n+d\n*** End Patch\n";
+    let output = answer(&hook(&root, &codex(&root, patch)));
+    let context = &output["hookSpecificOutput"]["additionalContext"];
+    assert_eq!(context, &json!(told(&page)));
+}
+
+/// JavaScript writes a character cut in two as half a pair, which no text of Rust holds.
+#[test]
+fn hook_reads_json_that_holds_half_a_character() {
+    let root = folder("hook-half");
+    let page = file(&root, "a.md", UNFORMATTED);
+    let sent = claude(&root, &page).to_string();
+    let sent = sent.replace("file content", r"\ud83d");
+    let output = feed(&mut markmot(&["hook"]), &root, &sent);
+    is_silent(&output);
+    assert_eq!(read(&page), FORMATTED);
 }

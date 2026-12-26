@@ -119,8 +119,12 @@ You can also give a setting on the command line: `markmot fmt --line-width 80 do
 
 ## Run it automatically
 
-[Run markmot automatically] has files to copy for Claude Code, Cursor, opencode, pre-commit, GitHub
-Actions and GitLab CI. An AI agent's pages are then formatted as it writes them.
+An AI agent's pages can be formatted as it writes them. After each edit, its tool runs
+`markmot hook`. The page is formatted, and the agent reads the mistakes that are left, to correct
+them. In Cursor and opencode, the page is only formatted.
+
+[Run markmot automatically] has the settings to copy for Claude Code, Codex, Cursor, Gemini CLI and
+opencode, and for pre-commit, GitHub Actions and GitLab CI.
 
 
 ## MkDocs

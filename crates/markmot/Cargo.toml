@@ -15,7 +15,7 @@ include = ["/src/**/*.rs", "/LICENSE-*", "/README.md"]
 [features]
 default = ["cli"]
 # The command and the module `cli`; a program calling the library alone leaves it out.
-cli = ["dep:clap", "dep:rustix", "dep:serde", "dep:similar", "dep:toml"]
+cli = ["dep:clap", "dep:rustix", "dep:serde", "dep:serde_json", "dep:similar", "dep:toml"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
@@ -23,6 +23,7 @@ comrak.workspace = true
 minijinja.workspace = true
 regex.workspace = true
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 similar = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 unicode-width.workspace = true
