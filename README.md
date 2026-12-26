@@ -130,8 +130,7 @@ opencode, and for pre-commit, GitHub Actions and GitLab CI.
 ## Use it in your editor
 
 `markmot server` formats the page open in your editor, and shows its mistakes as you type.
-[Editors] has the settings to copy for Neovim, Helix, Sublime Text and Zed. The extension for VS
-Code is being written.
+[Editors] explains how to use it in VS Code, Neovim, Helix, Sublime Text and Zed.
 
 
 ## MkDocs

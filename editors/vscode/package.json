@@ -1,0 +1,123 @@
+{
+  "name": "markmot",
+  "displayName": "markmot",
+  "description": "Format Markdown without changing how it renders, and find its mistakes",
+  "version": "0.1.0",
+  "publisher": "davidfischer-ch",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/davidfischer-ch/markmot",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/davidfischer-ch/markmot.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": "https://github.com/davidfischer-ch/markmot/issues",
+  "icon": "images/icon.png",
+  "categories": [
+    "Formatters",
+    "Linters"
+  ],
+  "keywords": [
+    "markdown",
+    "commonmark",
+    "mkdocs",
+    "gitlab",
+    "format"
+  ],
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The `markmot.path` of the folder is not used. The one in your user settings is used.",
+      "restrictedConfigurations": [
+        "markmot.path"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "markmot reads its settings from the files on a disk."
+    }
+  },
+  "main": "./dist/extension.js",
+  "files": [
+    "CHANGELOG.md",
+    "LICENSE-THIRD-PARTY.txt",
+    "LICENSE.txt",
+    "README.md",
+    "bin/*",
+    "dist/extension.js",
+    "images/icon.png"
+  ],
+  "activationEvents": [
+    "onLanguage:markdown"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "markmot.restart",
+        "category": "markmot",
+        "title": "Restart Server"
+      },
+      {
+        "command": "markmot.showOutput",
+        "category": "markmot",
+        "title": "Show Output"
+      }
+    ],
+    "configuration": {
+      "title": "markmot",
+      "properties": {
+        "markmot.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The full path of the program `markmot` to run. Leave it empty to run the program that comes with the extension."
+        },
+        "markmot.trace.server": {
+          "type": "string",
+          "enum": [
+            "messages",
+            "verbose"
+          ],
+          "enumDescriptions": [
+            "The name of each message",
+            "The name and the content of each message"
+          ],
+          "default": "messages",
+          "scope": "window",
+          "markdownDescription": "What the output shows of the messages between VS Code and the server. They are shown only when the log level of markmot is Trace. To change the level, run the command *Developer: Set Log Level...*."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "tsc",
+    "lint": "eslint --max-warnings 0 .",
+    "package": "node scripts/package.mts",
+    "test": "node test/run.mts"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@types/mocha": "10.0.10",
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.91.0",
+    "@types/ws": "8.18.2",
+    "@vscode/test-electron": "4.0.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "mocha": "11.8.0",
+    "ovsx": "1.5.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "ws": "8.23.4"
+  }
+}

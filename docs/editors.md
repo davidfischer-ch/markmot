@@ -16,10 +16,11 @@ The command `markmot server` is a language server. Your editor runs it, and you 
 | [Helix]        | Everything                                          |
 | [Sublime Text] | Everything                                          |
 | [Zed]          | Formatting alone, until there is an extension       |
-| [VS Code]      | Nothing yet: the extension is being written         |
+| [VS Code]      | Everything, with the extension                      |
 | [Another]      | Everything, if the editor supports language servers |
 
-[Install markmot](../README.md#install) first. The editor must find the command `markmot`.
+The extension for VS Code already contains markmot. For the other editors,
+[install markmot](../README.md#install) first. The editor must find the command `markmot`.
 If it does not, write the full path of the command in the settings below.
 
 
@@ -131,7 +132,34 @@ inside it is not used.
 
 ## VS Code
 
-The extension is being written.
+You need VS Code 1.91 or later. You do not have to install markmot: it is in the extension.
+
+The extension is not on the Marketplace yet.
+[Contributing](../CONTRIBUTING.md#the-vs-code-extension) explains how to build it.
+Then run this in `editors/vscode`, with the name of the file you built:
+
+```sh
+code --install-extension markmot-linux-x64.vsix
+```
+
+To format each page when you save it, add this to your `settings.json`:
+
+```json
+{
+  "[markdown]": {
+    "editor.defaultFormatter": "davidfischer-ch.markmot",
+    "editor.formatOnSave": true
+  }
+}
+```
+
+* "Format Document", in the command palette, formats the page.
+* `Ctrl+.` (`Cmd+.` on macOS) shows the quick fix for the mistake under the cursor.
+* "markmot: Restart Server" and "markmot: Show Output" are in the command palette.
+
+To run another markmot than the one of the extension, write its full path in the setting
+`markmot.path`. If you do not trust a folder, its own `markmot.path` is not used: it could run a
+program that is in the folder.
 
 
 ## Another editor
@@ -175,6 +203,7 @@ The reason is in the log of the server, not on the screen:
 | Neovim       | The file that `:lua print(vim.lsp.log.get_filename())` names |
 | Helix        | `:log-open`, once Helix is started with `hx -v`              |
 | Sublime Text | "LSP: Toggle Log Panel", in the command palette              |
+| VS Code      | "markmot: Show Output", in the command palette               |
 
 [Another]: #another-editor
 [Helix]: #helix

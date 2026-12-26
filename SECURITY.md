@@ -7,7 +7,8 @@ Please report privately:
 * a text of 1 MB that takes more than ten seconds;
 * a file changed that you did not ask markmot to format;
 * a page whose file permissions let more people open it after markmot has formatted it;
-* a settings file read from outside the repository.
+* a settings file read from outside the repository;
+* a program that the VS Code extension runs from a folder you do not trust.
 
 If markmot refuses a text and keeps running, it is an ordinary bug, even when the message mentions a
 panic. Open an issue for it.

@@ -38,6 +38,8 @@ cargo deny check
 
 [The Python package](docs/python.md) explains how to build and test the package.
 
+After a change to the VS Code extension, follow [its section](#the-vs-code-extension) too.
+
 After a change to `Cargo.lock`, update `LICENSE-THIRD-PARTY.txt` with
 [cargo-about](https://github.com/EmbarkStudios/cargo-about):
 
@@ -46,6 +48,43 @@ cargo install --locked --features cli --version 0.9.3 cargo-about
 cargo fetch --locked
 python scripts/licences.py
 ```
+
+
+## The VS Code extension
+
+It is in `editors/vscode`, and you need Node.js 24.5 or later. Run this in that folder:
+
+```sh
+cargo build --release --locked -p markmot
+npm ci --ignore-scripts
+npm run check
+npm run lint
+npm run package -- ../../target/release/markmot linux-x64
+npm test
+```
+
+* Replace `linux-x64` with your platform: `linux-arm64`, `darwin-x64`, `darwin-arm64` or
+  `win32-x64`. On Windows, the program is `markmot.exe`.
+* `npm run package` writes `markmot-<platform>.vsix`, with the program inside.
+* `npm test` downloads VS Code, installs this package in it, and tests it. It opens windows.
+  On Linux without a screen, run `xvfb-run npm test`.
+* `VSCODE_VERSION=1.91.0 npm test` tests the oldest version of VS Code the extension supports.
+
+The crate and the extension have the same version. For the extension, run
+`npm version <version> --no-git-tag-version`.
+
+
+## Publish the extension
+
+A tag such as `0.1.0` publishes the extension to the Visual Studio Marketplace and to
+[Open VSX](https://open-vsx.org/), with `.github/workflows/release.yml`. These have to exist before
+the first tag:
+
+* On the Marketplace, the publisher `davidfischer-ch`, with a [Trusted Publishing policy].
+  The policy names the repository, the workflow `release.yml` and the environment `marketplace`.
+* On Open VSX, the namespace `davidfischer-ch`, [created with a token][Open VSX].
+* On GitHub, the environments `marketplace` and `open-vsx`. Both are limited to the tags `[0-9]*`.
+  The secret `OVSX_PAT` of `open-vsx` holds the token of Open VSX.
 
 
 ## Add a case
@@ -83,3 +122,6 @@ The tests do not run MkDocs. If you change how lists or blocks are written, also
 ## Licence
 
 By contributing, you agree that your work is published under both MIT and Apache 2.0.
+
+[Open VSX]: https://github.com/eclipse/openvsx/wiki/Publishing-Extensions
+[Trusted Publishing policy]: https://code.visualstudio.com/api/working-with-extensions/publishing-extension

@@ -25,4 +25,6 @@ The first version.
 * The Rust library has four functions. `check` returns the mistakes of a text. `format` formats a
   text. `format_page` also gives the lines left as written. `compare` only compares two texts.
 * `docs/automate.md` has settings to copy for AI agents, pre-commit, GitHub Actions and GitLab CI.
+* The extension for VS Code shows the mistakes of the page as you type, and formats the page.
+  It contains markmot, and needs VS Code 1.91 or later.
 * The Python package, for Python 3.14 and later: `markmot.format` and the command.

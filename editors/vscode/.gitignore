@@ -1,0 +1,7 @@
+/.vscode-test/
+/bin/
+/dist/
+/node_modules/
+/*.vsix
+/LICENSE.txt
+/LICENSE-THIRD-PARTY.txt
