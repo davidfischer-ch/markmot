@@ -5,8 +5,8 @@ those of the defaults.
 
 A page is cut into blocks line by line. A block of a kind listed here is rewritten.
 Any other block is kept byte for byte, and only the blank lines around it change.
-So is a block of these kinds that the renderers read otherwise than one another: it alone, the rest
-of the page being formatted.
+So is a block of these kinds that the renderers read otherwise than one another, or one whose render
+would change ([The render check](#the-render-check)): the rest of the page is formatted.
 
 | Block           | What is written                                                        |
 |-----------------|------------------------------------------------------------------------|
@@ -125,7 +125,8 @@ item's text. At four spaces, both nest it.
   unless that line ends on `:`. The lines are kept as written either way.
 * **A list is kept as written, whole**, when an item of it is read in two ways:
     * its marker stands alone on its line: Python-Markdown reads a paragraph;
-    * it opens on a fence, as in `` * ```js ``: Python-Markdown reads text;
+    * it opens on a fence, as in `` * ```js ``, on an admonition or on a content tab:
+      Python-Markdown reads text;
     * its text opens past four spaces after its marker: CommonMark reads code;
     * a tab follows its marker, or indents a block nested in it;
     * a raw HTML block right under its text goes on into the next item, no blank line between them.
@@ -207,28 +208,32 @@ with MiniJinja's lexer.
   one. When it sets which pages are rendered (`render_by_default`), the Jinja of every page is read.
 * With `force_render_paths` set, the Jinja of every page is read, whether or not the page is one of
   those paths.
-* Braces are text on a page the plugin does not render: no `macros` plugin in its `mkdocs.yml`, or
-  `render_macros: false` in its front matter.
+* Braces are text on a page the plugin does not render: no `macros` plugin in its `mkdocs.yml`, one
+  with `enabled: false`, or `render_macros: false` in the front matter of the page.
 * A tag the lexer rejects, one never closed for instance, depends on the `mkdocs.yml`:
     * with the macros plugin, the page is left as written, its line named;
     * without a `mkdocs.yml`, the delimiter opening that tag is text, and the tags after it are
-      read. A page with over 100 of them is left as written.
-* A page holding a character from U+E000 to U+E003 is left as written: they stand for the tags while
-  a page is formatted. So is one holding a carriage return that no line feed follows: CommonMark
-  ends a line there, and most editors show nothing.
+      read. A page with over 100 of them, or with tags that would have it read over 16 MB again, is
+      left as written.
+* A page whose Jinja is read and that holds a character from U+E000 to U+E003 is left as written:
+  they stand for the tags while a page is formatted.
 * `{#id}` opens a Jinja comment: a page the plugin renders writes the attribute list `{: #id }`.
 
 
 ## The render check
 
-A page is written once it is found to render the same before and after. Otherwise it is left as
-written, and the warning names the line, the renderer and the first node that differs.
+A page is written once it is found to render the same before and after. At the first difference, the
+block it is in and the two beside it are kept as written, with the blank lines between them, and the
+rest of the page is written and checked again, eight times at most. A page that still differs then
+is left as written, and the warning names the line, the renderer and the first node that differs.
 
 A page whose text would be over ten times as long once formatted, and 64 kB more, is left as written
-too, before its render is checked: the memory taken stays within bounds.
+too, before its render is checked: the memory taken stays within bounds. So is a page holding a
+carriage return that no line feed follows: CommonMark ends a line there, and most editors show
+nothing.
 
-The text is formatted again until a pass changes nothing, four passes at most: a formatted page
-stays as it is.
+The text is formatted again until a pass changes nothing: a formatted page stays as it is.
+A page that four passes still change is left as written.
 
 * **The renderers**: CommonMark; GitHub, with its tables, strikethrough, autolinks, task lists,
   footnotes and alerts; GitLab, with multi-line quotes, math, front matter and description lists on

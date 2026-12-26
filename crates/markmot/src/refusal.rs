@@ -20,17 +20,21 @@ pub enum Refusal {
     Render(Difference),
     /// A carriage return no line feed follows ends one of its lines, this one: CommonMark reads it
     /// as a line ending, and most editors do not show it.
+    #[non_exhaustive]
     CarriageReturn {
         /// The line, counted from 1.
         line: usize,
     },
     /// Its admonitions nest past the 32 levels the check reads.
+    #[non_exhaustive]
     Nesting {
         /// The line of the first one past them, counted from 1.
         line: usize,
     },
     /// Its text would be over ten times as long once formatted.
     Length,
+    /// Its text changes again each time it is formatted.
+    Unsettled,
     /// A panic stopped the formatter or a parser it calls, with this message.
     Panic(String),
 }
@@ -48,8 +52,14 @@ impl Refusal {
             Self::Jinja(rejected) => rejected.line,
             Self::Render(difference) => Some(difference.line),
             Self::CarriageReturn { line } | Self::Nesting { line } => Some(*line),
-            Self::Length | Self::Panic(_) => None,
+            Self::Length | Self::Unsettled | Self::Panic(_) => None,
         }
+    }
+}
+
+impl From<Rejected> for Refusal {
+    fn from(rejected: Rejected) -> Self {
+        Self::Jinja(rejected)
     }
 }
 
@@ -78,6 +88,9 @@ impl fmt::Display for Refusal {
             Self::Length => {
                 formatter.write_str("formatting would make its text over ten times as long")
             }
+            Self::Unsettled => {
+                formatter.write_str("its text changes again each time it is formatted")
+            }
             Self::Panic(message) => {
                 write!(formatter, "the formatter stopped on a panic: {message}")
             }
@@ -90,9 +103,11 @@ impl Error for Refusal {
         match self {
             Self::Jinja(rejected) => Some(rejected),
             Self::Render(difference) => Some(difference),
-            Self::CarriageReturn { .. } | Self::Nesting { .. } | Self::Length | Self::Panic(_) => {
-                None
-            }
+            Self::CarriageReturn { .. }
+            | Self::Nesting { .. }
+            | Self::Length
+            | Self::Unsettled
+            | Self::Panic(_) => None,
         }
     }
 }

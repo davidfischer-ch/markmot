@@ -60,12 +60,13 @@ fn refuse_hard_links(metadata: &Metadata) -> io::Result<()> {
 }
 
 /// Write `text` to a new file at `path`, flushed to the disk, with the owner, the group, the
-/// permissions and the extended attributes of `page`, of `metadata`, which it has before it holds
-/// any text.
+/// extended attributes and the permissions of `page`, of `metadata`, which it has before it holds
+/// any text. The permissions come last: until its access control list is that of the page, the file
+/// is its owner's alone.
 fn write_new(path: &Path, page: &File, metadata: &Metadata, text: &str) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
-    // Never readable by more people than the page, whose text it holds.
+    // Never open to more people than the page, whose text it holds.
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -77,12 +78,12 @@ fn write_new(path: &Path, page: &File, metadata: &Metadata, text: &str) -> io::R
         use std::os::unix::fs::MetadataExt;
         give(&file, metadata.uid(), metadata.gid())?;
     }
-    // After the owner, a change of which clears some of them.
-    file.set_permissions(metadata.permissions())?;
+    // Both after the owner, a change of which clears some of them.
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     super::attributes::copy(page, &file)?;
     #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     let _ = page;
+    file.set_permissions(metadata.permissions())?;
     file.write_all(text.as_bytes())?;
     file.sync_all()
 }
@@ -277,6 +278,21 @@ mod tests {
             assert_eq!(written.metadata().unwrap().permissions(), mode);
         }
         assert_eq!(take_names(&folder), ["page.md"]);
+    }
+
+    /// The states between these calls last too little to be seen: the order is read from the
+    /// source.
+    #[test]
+    fn a_new_file_opens_to_others_once_its_access_is_that_of_the_page() {
+        let source = include_str!("replace.rs");
+        let calls = [
+            "give(&file, metadata.uid(), metadata.gid())?;",
+            "super::attributes::copy(page, &file)?;",
+            "file.set_permissions(metadata.permissions())?;",
+            "file.write_all(text.as_bytes())?;",
+        ];
+        let places = calls.map(|call| source.find(call).unwrap());
+        assert!(places.is_sorted(), "{places:?}");
     }
 
     /// The folder gives the user 12345 every new file to read, and the page was closed to them.

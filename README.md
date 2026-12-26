@@ -1,8 +1,9 @@
 # markmot
 
 A Markdown formatter with one promise: a file renders the same before and after, on GitHub, on
-GitLab and in plain CommonMark, and it is laid out the way MkDocs reads it too. A page whose render
-would change is left untouched, and the warning names the line and the renderer.
+GitLab and in plain CommonMark, and it is laid out the way MkDocs reads it too. A block whose render
+would change is kept as written with the ones beside it. A page that would change even then is left
+untouched, and the warning names the line and the renderer.
 
 Two differences are let through:
 
@@ -80,6 +81,7 @@ markmot fmt - < page.md       # read the standard input, write the standard outp
 | 1         | The page of the standard input cannot be formatted: the standard output is empty   |
 | 1         | Another program changed a page while it was being formatted: the page is left      |
 | 2         | A file or a folder cannot be read or written, or a setting or an argument is wrong |
+| 2         | The command stopped on a panic                                                     |
 
 A path that cannot be read is reported, and the other pages are formatted all the same.
 

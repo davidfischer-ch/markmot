@@ -43,13 +43,16 @@ const FORCE_RENDER_PATHS: &str = "force_render_paths";
 /// The tags the lexer rejects at most on a page that reads them as text: each one starts the lexer
 /// again.
 const MAX_UNREAD: usize = 100;
+/// The bytes the lexer reads again at most on such a page, past each tag it rejects.
+const MAX_READ_AGAIN: usize = 16 << 20;
 
 /// What becomes of a page holding a tag the Jinja lexer rejects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UnreadJinja {
     /// The delimiter opening that tag is text, and the lexer goes on after it. A page holding over
-    /// 100 such tags is a [`Refusal`](crate::Refusal).
+    /// 100 such tags, or whose tags would have it read over 16 MB again, is a
+    /// [`Refusal`](crate::Refusal).
     Text,
     /// The page is a [`Refusal`](crate::Refusal).
     #[default]
@@ -328,6 +331,14 @@ fn restore_words<'a>(text: &str, tags: &mut impl Iterator<Item = &'a String>) ->
     Some(restored)
 }
 
+/// Return whether `line` of a masked text holds tags, each on that line, and nothing else.
+pub(crate) fn holds_only_tags(line: &str) -> bool {
+    line.contains(WORD)
+        && line
+            .chars()
+            .all(|character| matches!(character, WORD | PAD | ' '))
+}
+
 /// Return whether `line` of a masked text is kept as written, or the rest of it from a tag on.
 pub(crate) fn is_kept(line: &str) -> bool {
     line.contains([KEPT, CONTINUED])
@@ -530,11 +541,18 @@ fn front_matter(text: &str) -> (Option<&str>, usize) {
 }
 
 /// Return the byte range of each run of Jinja in `body`, whitespace around it left out. A tag the
-/// lexer rejects is an error, or text where `dialect` reads it as such, up to `MAX_UNREAD` of them.
+/// lexer rejects is an error, or text where `dialect` reads it as such, up to `MAX_UNREAD` of them
+/// and `MAX_READ_AGAIN` bytes.
 fn regions(body: &str, dialect: &Dialect) -> Result<Vec<Range<usize>>, Rejected> {
     let mut regions = Vec::new();
     let mut start = 0;
     let mut unread = 0;
+    let mut read_again = 0;
+    // The lexer's own count of lines stops at 65'535.
+    let rejected_at = |offset: usize, message: String| Rejected {
+        line: Some(body[..offset].matches('\n').count() + 1),
+        message,
+    };
     loop {
         let run = lex(&body[start..], dialect);
         regions.extend(
@@ -542,21 +560,24 @@ fn regions(body: &str, dialect: &Dialect) -> Result<Vec<Range<usize>>, Rejected>
                 .into_iter()
                 .map(|region| region.start + start..region.end + start),
         );
-        let Some((past, rejected)) = run.rejected else {
+        let Some(stop) = run.stop else {
             return Ok(regions);
         };
+        let opening = start + stop.opening;
         if dialect.unread == UnreadJinja::Refuse {
-            return Err(rejected);
+            return Err(rejected_at(opening, stop.message));
         }
         unread += 1;
         if unread > MAX_UNREAD {
-            let above = body[..start].matches('\n').count();
-            return Err(Rejected {
-                line: rejected.line.map(|line| line + above),
-                message: format!("over {MAX_UNREAD} tags that are no Jinja"),
-            });
+            let message = format!("over {MAX_UNREAD} tags that are no Jinja");
+            return Err(rejected_at(opening, message));
         }
-        start += past;
+        read_again += stop.end.saturating_sub(stop.past);
+        if read_again > MAX_READ_AGAIN {
+            let message = "tags that are no Jinja, over too long a text".to_owned();
+            return Err(rejected_at(opening, message));
+        }
+        start += stop.past;
     }
 }
 
@@ -564,8 +585,20 @@ fn regions(body: &str, dialect: &Dialect) -> Result<Vec<Range<usize>>, Rejected>
 struct Run {
     /// The byte range of each run of Jinja.
     regions: Vec<Range<usize>>,
-    /// The byte offset past the delimiter opening the tag rejected, and why it is.
-    rejected: Option<(usize, Rejected)>,
+    /// The tag it rejects.
+    stop: Option<Stop>,
+}
+
+/// A tag the lexer rejects, by the byte offsets of the text it reads.
+struct Stop {
+    /// Where the delimiter opening it starts.
+    opening: usize,
+    /// Where that delimiter ends.
+    past: usize,
+    /// Where the lexer stopped.
+    end: usize,
+    /// Why the tag is rejected.
+    message: String,
 }
 
 /// Return the runs of Jinja of `body`, whitespace around each left out: what lies between the
@@ -597,17 +630,23 @@ fn lex(body: &str, dialect: &Dialect) -> Run {
     // The offset the tag read opens at, while it is open, and the end of the last token.
     let mut open: Option<usize> = None;
     let mut last = 0;
-    let mut rejected = None;
+    // Why the lexer stopped, and where.
+    let mut stopped = None;
     for token in tokenize(body, false, dialect.syntax.clone()) {
         let (token, span) = match token {
             Ok(read) => read,
             Err(error) => {
-                rejected = Some(Rejected {
-                    line: error.line(),
-                    message: error
-                        .detail()
-                        .map_or_else(|| error.to_string(), str::to_owned),
-                });
+                let message = error
+                    .detail()
+                    .map_or_else(|| error.to_string(), str::to_owned);
+                // The error names no offset: it is at the last token, or at the end of the text for
+                // a string, a comment or a raw block that never ends.
+                let end = if message.starts_with("unexpected end of") {
+                    body.len()
+                } else {
+                    last
+                };
+                stopped = Some((end, message));
                 break;
             }
         };
@@ -631,21 +670,25 @@ fn lex(body: &str, dialect: &Dialect) -> Run {
             _ => {}
         }
     }
-    if rejected.is_none() {
-        rejected = open.map(|offset| Rejected {
-            line: Some(body[..offset].matches('\n').count() + 1),
-            message: "a tag never closed".to_owned(),
-        });
+    if stopped.is_none() && open.is_some() {
+        stopped = Some((body.len(), "a tag never closed".to_owned()));
     }
-    let rejected = rejected.map(|rejected| {
-        let (opening, past) = dialect.rejected_opening(body, open.unwrap_or(last));
-        gap(at, opening, raw, &mut regions);
-        (past, rejected)
-    });
-    if rejected.is_none() {
+    let Some((end, message)) = stopped else {
         gap(at, body.len(), raw, &mut regions);
-    }
-    Run { regions, rejected }
+        return Run {
+            regions,
+            stop: None,
+        };
+    };
+    let (opening, past) = dialect.rejected_opening(body, open.unwrap_or(last));
+    gap(at, opening, raw, &mut regions);
+    let stop = Some(Stop {
+        opening,
+        past,
+        end,
+        message,
+    });
+    Run { regions, stop }
 }
 
 #[cfg(test)]
@@ -695,6 +738,40 @@ mod tests {
         assert_eq!(read("{# a #}{#b} {{c}}"), ["{# a #}", "{{c}}"]);
         assert_eq!(read("a {#- b -#} {{ c("), ["{#- b -#}"]);
         assert_eq!(read("é {{é {% raw %} {{ a }}"), ["{{ a }}"]);
+    }
+
+    #[test]
+    fn a_line_past_the_count_of_the_lexer_is_named() {
+        let above = "\n".repeat(70_000);
+        for (tag, unread) in [("{{ ?", 1), ("{{ a", 1), ("{{ ?\n", MAX_UNREAD + 1)] {
+            let dialect = Dialect {
+                unread: if unread == 1 {
+                    UnreadJinja::Refuse
+                } else {
+                    UnreadJinja::Text
+                },
+                ..Dialect::default()
+            };
+            let rejected = regions(&(above.clone() + &tag.repeat(unread)), &dialect).unwrap_err();
+            assert_eq!(rejected.line, Some(70_000 + unread), "{tag:?}");
+        }
+    }
+
+    /// Each tag never closed has the lexer read up to the end of the text, whatever stands there.
+    #[test]
+    fn a_page_the_lexer_would_read_again_and_again_is_refused() {
+        let dialect = Dialect {
+            unread: UnreadJinja::Text,
+            ..Dialect::default()
+        };
+        let page = |tag: &str, words: usize| tag.repeat(50) + &"a \n".repeat(words);
+        for tag in ["{{ \"", "{# "] {
+            assert!(regions(&page(tag, 1_000), &dialect).is_ok(), "{tag:?}");
+            let rejected = regions(&page(tag, 400_000), &dialect).unwrap_err();
+            assert!(rejected.message.contains("too long a text"), "{tag:?}");
+        }
+        // One rejected on the spot costs nothing.
+        assert!(regions(&page("{{ ? ", 400_000), &dialect).is_ok());
     }
 
     /// A tag past the limit is never formatted as text: the page is refused, the tag's line named.

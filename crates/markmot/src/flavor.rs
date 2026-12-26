@@ -220,9 +220,9 @@ impl SiteConfig {
         }
     }
 
-    /// Return the flavor the configuration sets: its `macros` plugin, a page whose Jinja the lexer
-    /// rejects being refused, and the extensions `markdown_extensions` holds. The aggregate
-    /// extensions (`extra`, `pymdownx.extra`) hold `md_in_html` and no container.
+    /// Return the flavor the configuration sets: its `macros` plugin unless it is disabled, a page
+    /// whose Jinja the lexer rejects being refused, and the extensions `markdown_extensions` holds.
+    /// The aggregate extensions (`extra`, `pymdownx.extra`) hold `md_in_html` and no container.
     ///
     /// No environment variable is read: an `!ENV` stands for its default. The Jinja is read where
     /// the environment alone sets whether a page is rendered.
@@ -242,7 +242,9 @@ impl SiteConfig {
             return Err(SiteError::Inherits);
         }
         let plugins = entries(&self.document, "plugins")?;
-        let macros = plugins.iter().find(|(name, _)| *name == "macros");
+        let macros = plugins
+            .iter()
+            .find(|(name, settings)| *name == "macros" && !is_disabled(settings));
         let extensions = entries(&self.document, "markdown_extensions")?;
         let listed = |wanted: &[&str]| extensions.iter().any(|(name, _)| wanted.contains(name));
         Ok(Flavor {
@@ -284,6 +286,16 @@ fn merged(parent: Node, child: Node) -> Node {
         (parent, Node::Null) => parent,
         (_, child) => child,
     }
+}
+
+/// Return whether `settings`, those of a plugin, leave it out: MkDocs runs a plugin whose `enabled`
+/// is not `false`. One the environment sets may run.
+fn is_disabled(settings: &Node) -> bool {
+    settings
+        .value()
+        .ok()
+        .and_then(|settings| settings.get("enabled")?.as_boolean())
+        .is_some_and(|enabled| !enabled)
 }
 
 /// Return `node`, the value of `key` or an entry of it, or its default when it is an environment
@@ -360,6 +372,7 @@ fn caught<T>(read: impl FnOnce() -> Result<T, SiteError>) -> Result<T, SiteError
 #[non_exhaustive]
 pub enum SiteError {
     /// It is no YAML, or its aliases or its nesting pass a bound.
+    #[non_exhaustive]
     Yaml {
         /// The line, counted from 1.
         line: usize,
@@ -367,6 +380,7 @@ pub enum SiteError {
         message: String,
     },
     /// A value is of another shape than the one its key takes.
+    #[non_exhaustive]
     Shape {
         /// The key.
         key: &'static str,
@@ -374,6 +388,7 @@ pub enum SiteError {
         takes: &'static str,
     },
     /// A value the flavor depends on is an environment variable without a default.
+    #[non_exhaustive]
     Variable {
         /// The key.
         key: &'static str,
@@ -553,6 +568,28 @@ mod tests {
                 "{settings}"
             );
         }
+    }
+
+    #[test]
+    fn a_plugin_disabled_reads_no_jinja() {
+        let reads = |settings: &str| {
+            let config = format!("plugins:\n  - macros: {settings}\n");
+            Flavor::from_mkdocs(&config).unwrap().jinja.is_some()
+        };
+        assert!(!reads("{enabled: false, j2_variable_start_string: '{%'}"));
+        for settings in [
+            "{enabled: true}",
+            "{enabled: !ENV [CI, false]}",
+            "{enabled: !ENV CI}",
+        ] {
+            assert!(reads(settings), "{settings}");
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_hides_no_key() {
+        let flavor = Flavor::from_mkdocs("\u{feff}plugins: [macros]\n").unwrap();
+        assert!(flavor.jinja.is_some());
     }
 
     #[test]

@@ -13,8 +13,12 @@ use std::process::{Command, Output, Stdio};
 const UNFORMATTED: &str = "a   b\n";
 /// The same page formatted.
 const FORMATTED: &str = "a b\n";
-/// A page whose render would change: a tab nests the second list for CommonMark alone.
-const REFUSED: &str = "# A\n\n * b\n  ***\n";
+
+/// Return a page whose render would change in more places than the formatter keeps as written: a
+/// list under a line of text, its last paragraph two spaces in.
+fn refused() -> String {
+    "# A\n\nb\n* c\n\n  d\n\n\ne   f\n\ng\n\nh\n\n".repeat(10)
+}
 
 /// Return an empty folder for the test `name`, the root of a repository.
 fn folder(name: &str) -> PathBuf {
@@ -135,12 +139,12 @@ fn the_standard_input_is_formatted_to_the_standard_output() {
 
 #[test]
 fn a_refused_standard_input_leaves_the_standard_output_empty() {
-    let output = pipe(&["-"], &folder("pipe-refused"), REFUSED);
+    let output = pipe(&["-"], &folder("pipe-refused"), &refused());
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(stdout(&output), "");
     let message = stderr(&output);
     assert!(
-        message.starts_with("markmot: <stdin>:3: formatting would change its render: CommonMark: "),
+        message.starts_with("markmot: <stdin>:4: formatting would change its render: CommonMark: "),
         "{message}"
     );
 }
@@ -154,12 +158,12 @@ fn the_standard_input_takes_no_other_path() {
 
 #[test]
 fn a_page_whose_render_would_change_is_left_as_written() {
-    let page = file(&folder("refused"), "page.md", REFUSED);
+    let page = file(&folder("refused"), "page.md", &refused());
     let output = fmt(&[], &page);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "");
     let expected = format!(
-        "markmot: {}:3: formatting would change its render: CommonMark: ",
+        "markmot: {}:4: formatting would change its render: CommonMark: ",
         page.display()
     );
     assert!(
@@ -167,8 +171,21 @@ fn a_page_whose_render_would_change_is_left_as_written() {
         "{}",
         stderr(&output)
     );
-    assert_eq!(read(&page), REFUSED);
+    assert_eq!(read(&page), refused());
     assert_eq!(fmt(&["--check"], &page).status.code(), Some(1));
+}
+
+#[test]
+fn a_block_that_would_render_otherwise_is_left_as_written_alone() {
+    let kept = "b\n* c\n\n  d\n";
+    let page = file(
+        &folder("held"),
+        "page.md",
+        &format!("a   b\n\n{kept}\nc\n\nd   e\n"),
+    );
+    let output = fmt(&[], &page);
+    assert_eq!(stderr(&output), "markmot: 1 page changed\n");
+    assert_eq!(read(&page), format!("a   b\n\n{kept}\nc\n\nd e\n"));
 }
 
 /// Two bullets make two lists to CommonMark, which one bullet would join.
@@ -518,6 +535,47 @@ fn the_search_for_settings_without_a_repository_ends_at_the_current_or_the_named
     assert_eq!((above, found.as_str()), (Some(0), "- a\n"));
 }
 
+/// Outside a repository, the folder named is the last one searched.
+#[cfg(unix)]
+#[test]
+fn a_settings_file_linked_out_of_the_folder_named_names_that_folder() {
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!("markmot-linked-{}", std::process::id()));
+    file(&root, "shared.toml", "bullet = \"-\"\n");
+    let page = file(&root, "named/page.md", UNFORMATTED);
+    symlink("../shared.toml", root.join("named/markmot.toml")).unwrap();
+    let named = fs::canonicalize(page.parent().unwrap()).unwrap();
+    let output = fmt(&[], &named);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let expected = format!(
+        "a link to a file outside {}, the last folder searched\n",
+        named.display()
+    );
+    assert!(stderr(&output).contains(&expected), "{}", stderr(&output));
+}
+
+/// Some editors open a file on that mark, which is no part of its first key.
+#[test]
+fn a_byte_order_mark_opening_a_settings_file_is_left_out() {
+    for (name, text) in [
+        ("markmot.toml", "\u{feff}bullet = \"-\"\n"),
+        ("pyproject.toml", "\u{feff}[tool.markmot]\nbullet = \"-\"\n"),
+    ] {
+        let root = folder(&format!("mark-{name}"));
+        file(&root, name, text);
+        let page = file(&root, "page.md", "* a\n");
+        assert_eq!(fmt(&[], &page).status.code(), Some(0), "{name}");
+        assert_eq!(read(&page), "- a\n", "{name}");
+    }
+    let root = folder("mark-mkdocs");
+    file(&root, "mkdocs.yml", "\u{feff}plugins: [macros]\n");
+    let page = page_with_a_macro(&root, "page.md");
+    assert_eq!(fmt(&[], &page).status.code(), Some(0));
+    assert!(macro_is_read(&page), "{}", read(&page));
+}
+
 /// How a site reads its pages is no choice of the project the page is in: MkDocs reads that file
 /// wherever it is, and the ones it inherits from.
 #[test]
@@ -724,7 +782,7 @@ fn a_folder_that_cannot_be_read_is_reported_and_the_others_are_formatted() {
 fn a_control_character_is_printed_escaped() {
     let root = folder("control");
     let page = file(&root, "a\u{1b}[31m\nb.md", UNFORMATTED);
-    file(&root, "refused\u{7}.md", REFUSED);
+    file(&root, "refused\u{7}.md", &refused());
     let missing = fmt(&[], &root.join("gone\u{1b}"));
     let diff = fmt(&["--diff"], &page);
     let output = fmt(&[], &root);

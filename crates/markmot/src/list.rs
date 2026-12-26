@@ -17,7 +17,7 @@ use crate::blocks::{
     LIST_ITEM, Options, breaks_after_text, closes_fence, fence_end, format_quote, html_block_tag,
     indentation, interrupts_paragraph, introduces_list, is_blank, is_container_line,
     is_description, is_plain_paragraph, is_verbatim_paragraph, leading_spaces, leaves_spaced,
-    opening_fence, opens_list, paragraph,
+    opening_fence, opens_admonition, opens_list, paragraph,
 };
 use crate::jinja::is_continued;
 use crate::settings::{Bullet, LineWidth};
@@ -97,16 +97,18 @@ impl Item<'_> {
                 .is_some_and(|above| lone_marker_is_text(&self.marker, above, marker))
     }
 
-    /// Return whether its text opens on a fence, after the markers of the items it opens on.
-    fn opens_on_fence(&self) -> bool {
-        self.text
-            .first()
-            .is_some_and(|line| opening_fence(text_of(line)).is_some())
+    /// Return whether its text opens on a fence, an admonition or a content tab, after the markers
+    /// of the items it opens on.
+    fn opens_on_block(&self) -> bool {
+        self.text.first().is_some_and(|line| {
+            let text = text_of(line);
+            opening_fence(text).is_some() || opens_admonition(text)
+        })
     }
 
     /// Return whether a line of the item belongs to a container written in `:::` or `///`, or a
-    /// block of it leaves an element open that keeps its spaces, or its text opens on a fence: the
-    /// blocks after it are its content, whichever way they read alone.
+    /// block of it leaves an element open that keeps its spaces, or its text opens on a block with
+    /// content of its own: the blocks after it are its content, whichever way they read alone.
     fn runs_over_blocks(&self) -> bool {
         let runs_over = |lines: &[&str]| {
             lines
@@ -114,7 +116,7 @@ impl Item<'_> {
                 .any(|line| is_container_line(line.trim_start()))
                 || leaves_spaced(lines).is_some()
         };
-        self.opens_on_fence()
+        self.opens_on_block()
             || runs_over(&self.text)
             || self
                 .nested

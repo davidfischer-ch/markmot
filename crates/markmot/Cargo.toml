@@ -7,9 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["markdown", "formatter", "commonmark", "mkdocs"]
 categories = ["command-line-utilities", "development-tools", "text-processing"]
+include = ["/src/**/*.rs", "/LICENSE-*", "/README.md"]
 
 [features]
 default = ["cli"]

@@ -17,7 +17,10 @@ use serde::Deserialize;
 use toml::{Spanned, Value};
 
 use super::pages;
-use crate::{Bullet, Flavor, HeadingGap, LineWidth, SettingError, Settings, SiteConfig, SiteError};
+use crate::{
+    BYTE_ORDER_MARK, Bullet, Flavor, HeadingGap, LineWidth, SettingError, Settings, SiteConfig,
+    SiteError,
+};
 
 /// The file holding settings alone.
 const OWN_FILE: &str = "markmot.toml";
@@ -334,9 +337,9 @@ fn beside(path: &Path, relative: &str) -> PathBuf {
     joined
 }
 
-/// Return the text of the settings file at `path` and the path its links lead to, `None` when there
-/// is none. One that leads out of `top`, when there is one, to nothing, or to no regular file is an
-/// error.
+/// Return the text of the settings file at `path`, without its byte order mark, and the path its
+/// links lead to, `None` when there is none. One that leads out of `top`, when there is one, to
+/// nothing, or to no regular file is an error.
 fn read_if_any(path: &Path, top: Option<&Path>) -> Result<Option<(PathBuf, String)>, Broken> {
     let resolved = match fs::canonicalize(path) {
         Ok(resolved) => resolved,
@@ -349,12 +352,19 @@ fn read_if_any(path: &Path, top: Option<&Path>) -> Result<Option<(PathBuf, Strin
         }
         Err(error) => return Err(Broken::whole(path, error)),
     };
-    if top.is_some_and(|top| !resolved.starts_with(top)) {
-        return Err(Broken::whole(
-            path,
-            "a link to a file outside the repository",
-        ));
+    if let Some(top) = top.filter(|top| !resolved.starts_with(top)) {
+        let reason = if top.join(".git").exists() {
+            "a link to a file outside the repository".to_owned()
+        } else {
+            let folder = top.display();
+            format!("a link to a file outside {folder}, the last folder searched")
+        };
+        return Err(Broken::whole(path, reason));
     }
     let text = pages::read(&resolved).map_err(|error| Broken::whole(path, error))?;
+    let text = text
+        .strip_prefix(BYTE_ORDER_MARK)
+        .map(str::to_owned)
+        .unwrap_or(text);
     Ok(Some((resolved, text)))
 }

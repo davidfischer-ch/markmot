@@ -8,6 +8,8 @@ use yaml_rust2::parser::{Parser, Tag};
 use yaml_rust2::scanner::{Marker, ScanError, TScalarStyle};
 use yaml_rust2::{Event, Yaml};
 
+use crate::BYTE_ORDER_MARK;
+
 /// The nodes a text may hold, those its aliases copy included.
 const MAX_NODES: usize = 100_000;
 /// The bytes of a scalar that count as one node more.
@@ -333,9 +335,11 @@ impl Reader {
     }
 }
 
-/// Return the first document of `text`, `Node::Null` when it has none, or an error when it holds
-/// more than `MAX_NODES` nodes or nests past `MAX_DEPTH` levels. What follows it is not read.
+/// Return the first document of `text`, a byte order mark it opens on left out, `Node::Null` when
+/// it has none, or an error when it holds more than `MAX_NODES` nodes or nests past `MAX_DEPTH`
+/// levels. What follows it is not read.
 pub(crate) fn load(text: &str) -> Result<Node, Malformed> {
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     let mut parser = Parser::new_from_str(text);
     let mut reader = Reader::default();
     loop {

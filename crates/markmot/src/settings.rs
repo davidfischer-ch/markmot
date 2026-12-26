@@ -72,11 +72,7 @@ impl LineWidth {
     /// Fewer than [`LineWidth::MINIMUM`].
     pub fn new(columns: usize) -> Result<Self, SettingError> {
         if columns < Self::MINIMUM {
-            return Err(SettingError::new(
-                Self::NAME,
-                Self::takes(),
-                &columns.to_string(),
-            ));
+            return Err(Self::error(&columns.to_string()));
         }
         Ok(Self(Some(columns)))
     }
@@ -87,9 +83,13 @@ impl LineWidth {
         self.0
     }
 
-    /// Return what the setting takes, for the error of a value that is none.
-    fn takes() -> String {
-        format!("a number from {} up, or false", Self::MINIMUM)
+    /// Return the error of `value`, which is no width.
+    fn error(value: &str) -> SettingError {
+        let takes = format!("a number from {} up", Self::MINIMUM);
+        SettingError {
+            takes_none: true,
+            ..SettingError::new(Self::NAME, takes, value)
+        }
     }
 
     /// Return the width left behind a prefix of `length` characters.
@@ -119,9 +119,7 @@ impl FromStr for LineWidth {
         if text == "false" {
             return Ok(Self::OFF);
         }
-        let columns = text
-            .parse()
-            .map_err(|_| SettingError::new(Self::NAME, Self::takes(), text))?;
+        let columns = text.parse().map_err(|_| Self::error(text))?;
         Self::new(columns)
     }
 }
@@ -203,6 +201,8 @@ pub struct SettingError {
     setting: &'static str,
     /// What the setting takes.
     takes: String,
+    /// Whether it takes `false` too, for none.
+    takes_none: bool,
     /// The value given.
     value: String,
 }
@@ -213,6 +213,7 @@ impl SettingError {
         Self {
             setting,
             takes,
+            takes_none: false,
             value: value.to_owned(),
         }
     }
@@ -223,10 +224,18 @@ impl SettingError {
         self.setting
     }
 
-    /// Return what the setting takes: `* or -`.
+    /// Return the values the setting takes, as any caller writes them: `* or -`, `a number from 20
+    /// up`.
     #[must_use]
     pub fn takes(&self) -> &str {
         &self.takes
+    }
+
+    /// Return whether the setting can be turned off beside: `false` in a configuration file,
+    /// [`LineWidth::OFF`] in a program.
+    #[must_use]
+    pub fn takes_none(&self) -> bool {
+        self.takes_none
     }
 
     /// Return the value given.
@@ -241,9 +250,11 @@ impl fmt::Display for SettingError {
         let Self {
             setting,
             takes,
+            takes_none,
             value,
         } = self;
-        write!(formatter, "{setting} takes {takes}, not {value}")
+        let none = if *takes_none { ", or false" } else { "" };
+        write!(formatter, "{setting} takes {takes}{none}, not {value}")
     }
 }
 
@@ -275,5 +286,9 @@ mod tests {
             (error.setting(), error.takes(), error.value()),
             ("bullet", "* or -", "+")
         );
+        assert!(!error.takes_none());
+        let error = LineWidth::new(19).unwrap_err();
+        assert_eq!(error.takes(), "a number from 20 up");
+        assert!(error.takes_none());
     }
 }

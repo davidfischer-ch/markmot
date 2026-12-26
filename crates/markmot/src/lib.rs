@@ -22,6 +22,7 @@
 mod blocks;
 #[cfg(feature = "cli")]
 pub mod cli;
+mod fallback;
 mod flavor;
 mod html;
 mod jinja;
@@ -42,9 +43,6 @@ pub use refusal::Refusal;
 pub use settings::{Bullet, HeadingGap, LineWidth, SettingError, Settings};
 pub use verify::{Difference, Renderer};
 
-/// The passes past the first one a page takes at most to come out as a formatted page does.
-const MORE_PASSES: usize = 3;
-
 /// The times a text grows by at most once formatted, `GROWTH_ALLOWANCE` bytes aside.
 const MAX_GROWTH: usize = 10;
 /// The bytes a text grows by whatever its length, which the layout of a short one needs.
@@ -54,11 +52,13 @@ const GROWTH_ALLOWANCE: usize = 64 << 10;
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// Return `text` formatted as `settings` set, read in `flavor`, its line endings those of its first
-/// line and its byte order mark kept.
+/// line and its byte order mark kept. A block that would render otherwise is kept as written, with
+/// the blocks beside it.
 ///
 /// # Errors
 ///
-/// A page whose Jinja cannot be read, one whose render would change, one holding a carriage return
+/// A page whose Jinja cannot be read, one whose render would change however many of its blocks are
+/// kept, one whose text changes again each time it is formatted, one holding a carriage return
 /// alone or admonitions nested too deep, one that would be over ten times as long and 64 kB more,
 /// and one a panic stops, in the formatter or in a parser it calls: the caller then keeps its text.
 /// A program built with `panic = "abort"` ends on that panic instead.
@@ -90,26 +90,7 @@ fn format_checked(text: &str, settings: &Settings, flavor: &Flavor) -> Result<St
             line: body[..offset].matches('\n').count() + 1,
         });
     }
-    let pass = |text: &str| {
-        let formatted = blocks::format_page(text, settings, flavor).map_err(Refusal::Jinja)?;
-        if outgrows(formatted.len(), body.len()) {
-            return Err(Refusal::Length);
-        }
-        Ok(formatted)
-    };
-    let mut formatted = pass(&body)?;
-    // A line the first pass moved may read as another block, which the next pass writes in turn: a
-    // page formatted again stays as it is.
-    for _ in 0..MORE_PASSES {
-        let again = pass(&formatted)?;
-        if again == formatted {
-            break;
-        }
-        formatted = again;
-    }
-    if formatted != body {
-        compare(&body, &formatted, flavor)?;
-    }
+    let mut formatted = fallback::format(&body, settings, flavor)?;
     if carriage_returns {
         formatted = formatted.replace('\n', "\r\n");
     }
@@ -177,20 +158,20 @@ mod tests {
 
     #[test]
     fn a_page_formatted_again_stays_as_it_is() {
-        let once = formatted("- !!! note\n - ---\t\n");
-        assert_eq!(once, "* !!! note\n- ---\n");
+        let once = formatted("- a\n - ---\t\n");
+        assert_eq!(once, "* a\n- ---\n");
         assert_eq!(formatted(&once), once);
     }
 
     #[test]
     fn a_refusal_names_the_line_the_renderer_and_the_node() {
         let refusal = format(
-            "# A\n\n * b\n  ***\n",
+            &"# A\n\nb\n* c\n\n  d\n\ne\n\nf\n\ng\n\n".repeat(10),
             &Settings::default(),
             &Flavor::default(),
         )
         .unwrap_err();
-        assert_eq!(refusal.line(), Some(3), "{refusal}");
+        assert_eq!(refusal.line(), Some(4), "{refusal}");
         assert_eq!(refusal.to_string(), "formatting would change its render");
         let cause = refusal.source().unwrap().to_string();
         assert!(cause.starts_with("CommonMark: `"), "{cause}");

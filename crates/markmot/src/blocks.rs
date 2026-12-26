@@ -8,6 +8,7 @@
 //! word, a line a tag spans past or holding only tags is kept.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -174,6 +175,9 @@ enum Block<'a> {
     Html(Vec<&'a str>),
     /// Kept as it is: the blocks the module documentation lists.
     Opaque(Vec<&'a str>),
+    /// Blocks of a page kept with what parts them, one of which would render otherwise formatted
+    /// (`fallback`).
+    Held(Vec<&'a str>),
     /// A paragraph, filled to the width.
     Paragraph(Vec<&'a str>),
     /// A table, formatted by `table::format`.
@@ -186,6 +190,8 @@ struct Parsed<'a> {
     blocks: Vec<Block<'a>>,
     /// For each block, whether it touches the block above it, no blank line between.
     touches: Vec<bool>,
+    /// The index of the first line of each block.
+    starts: Vec<usize>,
 }
 
 /// The text `parse` reads.
@@ -218,6 +224,17 @@ pub(crate) struct Options {
 }
 
 impl Options {
+    /// Return the options of a page written as `settings` set, read in `flavor`.
+    fn of_page(settings: &Settings, flavor: &Flavor) -> Self {
+        Self {
+            settings: *settings,
+            md_in_html: flavor.md_in_html,
+            containers: flavor.containers,
+            depth: 0,
+            listed: 0,
+        }
+    }
+
     /// Return the options of a text one container deeper.
     fn nested(self) -> Self {
         Self {
@@ -238,73 +255,108 @@ const MAX_LISTED: usize = 6;
 /// quote is checked at each level.
 const MAX_LAZY: usize = 6;
 
+/// A page written.
+pub(crate) struct Written {
+    /// Its text.
+    pub(crate) text: String,
+    /// The lines of it kept as written on request, each run by its indexes.
+    pub(crate) held: Vec<Range<usize>>,
+}
+
 /// Return `text` written as `settings` set, read in `flavor`: its Jinja in its dialect, plain
-/// Markdown when it has none. A page whose Jinja the lexer rejects is an error.
+/// Markdown when it has none; each run of lines of `held`, which opens on a block, as written. A
+/// page whose Jinja the lexer rejects is an error.
 pub(crate) fn format_page(
     text: &str,
     settings: &Settings,
     flavor: &Flavor,
-) -> Result<String, Rejected> {
+    held: &[Range<usize>],
+) -> Result<Written, Rejected> {
     let masked = jinja::mask(text, flavor.jinja.as_ref())?;
     let lines: Vec<&str> = masked.text.lines().collect();
-    let options = Options {
-        settings: *settings,
-        md_in_html: flavor.md_in_html,
-        containers: flavor.containers,
-        depth: 0,
-        listed: 0,
-    };
-    let parsed = parse(&lines, options, Within::Page);
-    let output = render(&parsed, settings.line_width, Within::Page, options);
+    let options = Options::of_page(settings, flavor);
+    let parsed = parse(&lines, options, Within::Page, held);
+    let (output, starts) = write(&parsed, settings.line_width, Within::Page, options);
     let formatted = if output.is_empty() {
         String::new()
     } else {
         output.join("\n") + "\n"
     };
-    masked.restore(&formatted).ok_or_else(|| Rejected {
+    let text = masked.restore(&formatted).ok_or_else(|| Rejected {
         line: None,
         message: "the formatter lost a Jinja tag".to_owned(),
-    })
+    })?;
+    let held = parsed
+        .blocks
+        .iter()
+        .zip(starts)
+        .filter_map(|(block, start)| match block {
+            Block::Held(lines) => Some(start..start + lines.len()),
+            Block::Heading(..)
+            | Block::Kept { .. }
+            | Block::Admonition { .. }
+            | Block::List(_)
+            | Block::Quote(_)
+            | Block::Html(_)
+            | Block::Opaque(_)
+            | Block::Paragraph(_)
+            | Block::Table(_) => None,
+        })
+        .collect();
+    Ok(Written { text, held })
+}
+
+/// Return the lines of each block of `text`, read as `format_page` reads it, the blank lines under
+/// it left out.
+pub(crate) fn spans(
+    text: &str,
+    settings: &Settings,
+    flavor: &Flavor,
+) -> Result<Vec<Range<usize>>, Rejected> {
+    let masked = jinja::mask(text, flavor.jinja.as_ref())?;
+    let lines: Vec<&str> = masked.text.lines().collect();
+    let options = Options::of_page(settings, flavor);
+    let starts = parse(&lines, options, Within::Page, &[]).starts;
+    Ok(starts
+        .iter()
+        .enumerate()
+        .map(|(index, &start)| {
+            let next = starts.get(index + 1).copied().unwrap_or(lines.len());
+            start..start + trim_trailing_blank(&lines[start..next]).len()
+        })
+        .collect())
+}
+
+/// Return the lines of `parsed` alone, as `write` writes them.
+fn render(parsed: &Parsed, width: LineWidth, within: Within, options: Options) -> Vec<String> {
+    write(parsed, width, within, options).0
 }
 
 /// Return the lines of `parsed`, read `within` a text, prose filled to `width`, one blank line
 /// between two blocks and as many above a `#` or `##` heading as `options` sets, none between kept
-/// lines and a block that touches them, nor between two blocks that touch but for a heading.
-fn render(parsed: &Parsed, width: LineWidth, within: Within, options: Options) -> Vec<String> {
+/// lines and a block that touches them, nor between two blocks that touch but for a heading; and
+/// the index of the first line of each block.
+fn write(
+    parsed: &Parsed,
+    width: LineWidth,
+    within: Within,
+    options: Options,
+) -> (Vec<String>, Vec<usize>) {
     let blocks = &parsed.blocks;
     let mut output: Vec<String> = Vec::new();
+    let mut starts = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         if index > 0 {
-            let kept = matches!(block, Block::Kept { above: true, .. })
-                || matches!(blocks[index - 1], Block::Kept { below: true, .. });
-            // A heading ends the block above it and opens no block of the line under it, for every
-            // reader; any other two blocks that touch may read as one, and keep touching.
-            let heading = matches!(block, Block::Heading(..))
-                || matches!(blocks[index - 1], Block::Heading(..));
-            let touches = kept || (parsed.touches[index] && !heading);
-            let blanks = match block {
-                _ if touches => 0,
-                Block::Heading(level, _) if *level <= 2 => {
-                    options.settings.blank_lines_before_heading.lines()
-                }
-                Block::Heading(..)
-                | Block::Kept { .. }
-                | Block::Admonition { .. }
-                | Block::List(_)
-                | Block::Quote(_)
-                | Block::Html(_)
-                | Block::Opaque(_)
-                | Block::Paragraph(_)
-                | Block::Table(_) => 1,
-            };
+            let blanks = blank_lines_above(parsed, index, options);
             output.extend(std::iter::repeat_n(String::new(), blanks));
         }
+        starts.push(output.len());
         match block {
             Block::Heading(_, line) => {
                 output.push(line.trim_end_matches(wrap::is_break_space).to_owned());
             }
             Block::List(lines) => output.extend(list::format(lines, width, options)),
-            Block::Opaque(lines) | Block::Kept { lines, .. } => {
+            Block::Opaque(lines) | Block::Held(lines) | Block::Kept { lines, .. } => {
                 output.extend(lines.iter().map(|line| (*line).to_owned()));
             }
             Block::Admonition { header, gap, body } => {
@@ -315,7 +367,7 @@ fn render(parsed: &Parsed, width: LineWidth, within: Within, options: Options) -
                 let width = width.behind(ADMONITION_INDENT.len());
                 let options = options.nested();
                 let body = render(
-                    &parse(body, options, Within::Admonition),
+                    &parse(body, options, Within::Admonition, &[]),
                     width,
                     Within::Admonition,
                     options,
@@ -337,7 +389,12 @@ fn render(parsed: &Parsed, width: LineWidth, within: Within, options: Options) -
                 };
                 let width = width.behind(QUOTE_PREFIX.len());
                 let options = options.nested();
-                let content = render(&parse(content, options, within), width, within, options);
+                let content = render(
+                    &parse(content, options, within, &[]),
+                    width,
+                    within,
+                    options,
+                );
                 output.extend(content.into_iter().map(|line| {
                     if line.is_empty() {
                         QUOTE_PREFIX.trim_end().to_owned()
@@ -355,13 +412,56 @@ fn render(parsed: &Parsed, width: LineWidth, within: Within, options: Options) -
                 };
                 let options = options.nested();
                 let markdown = |content: &[&str], width: LineWidth| {
-                    render(&parse(content, options, within), width, within, options)
+                    render(
+                        &parse(content, options, within, &[]),
+                        width,
+                        within,
+                        options,
+                    )
                 };
                 output.extend(html::format(lines, width, options.md_in_html, &markdown));
             }
         }
     }
-    output
+    (output, starts)
+}
+
+/// Return the count of blank lines between the block at `index` of `parsed`, not the first, and the
+/// one above it.
+fn blank_lines_above(parsed: &Parsed, index: usize, options: Options) -> usize {
+    let (above, block) = (&parsed.blocks[index - 1], &parsed.blocks[index]);
+    let kept = matches!(block, Block::Kept { above: true, .. })
+        || matches!(above, Block::Kept { below: true, .. });
+    // A heading ends the block above it and opens no block of the line under it, for every reader;
+    // any other two blocks that touch may read as one, and keep touching.
+    let heading = matches!(block, Block::Heading(..)) || matches!(above, Block::Heading(..));
+    if kept || (parsed.touches[index] && !heading) {
+        return 0;
+    }
+    let section = match block {
+        Block::Heading(level, _) => *level <= 2,
+        Block::Held(lines) => opens_section(lines[0]),
+        Block::Kept { .. }
+        | Block::Admonition { .. }
+        | Block::List(_)
+        | Block::Quote(_)
+        | Block::Html(_)
+        | Block::Opaque(_)
+        | Block::Paragraph(_)
+        | Block::Table(_) => false,
+    };
+    if section {
+        options.settings.blank_lines_before_heading.lines()
+    } else {
+        1
+    }
+}
+
+/// Return whether `line` is a `#` or `##` heading.
+fn opens_section(line: &str) -> bool {
+    HEADING
+        .captures(line)
+        .is_some_and(|heading| heading[1].len() <= 2)
 }
 
 /// Return the lines of a paragraph filled to `width`, each `**Label:**` line opening a logical line
@@ -439,9 +539,11 @@ fn keep_line_breaks(lines: &[&str], first: &str, rest: &str) -> Vec<String> {
 }
 
 /// Return whether `line` of a paragraph stands as a logical line of its own, as a line a reader
-/// reads alone: an alert's marker (`[!NOTE]`), GitLab's `[[_TOC_]]` or `[TOC]`.
+/// reads alone: an alert's marker (`[!NOTE]`), GitLab's `[[_TOC_]]` or `[TOC]`, or one holding only
+/// Jinja tags, after an item's marker.
 fn stands_alone(line: &str) -> bool {
-    ALONE.is_match(line.trim_matches(wrap::is_break_space))
+    let line = line.trim_matches(wrap::is_break_space);
+    ALONE.is_match(line) || jinja::holds_only_tags(line)
 }
 
 /// Return the lines of one logical line filled, the whole of it or any line of it that is a label
@@ -478,14 +580,22 @@ fn is_label_url(line: &str, opening: bool) -> bool {
     })
 }
 
-/// Return the blocks of `lines`, read `within` a text.
-fn parse<'a>(lines: &[&'a str], options: Options, within: Within) -> Parsed<'a> {
+/// Return the blocks of `lines`, read `within` a text, each run of `held` that a block opens on one
+/// block, kept as written.
+fn parse<'a>(
+    lines: &[&'a str],
+    options: Options,
+    within: Within,
+    held: &[Range<usize>],
+) -> Parsed<'a> {
+    let held_at = |start: usize| held.iter().find(|range| range.start == start);
     let mut blocks = Vec::new();
     let mut touches = Vec::new();
     // The index of each block's first line.
     let mut starts = Vec::new();
     let mut index = 0;
     if within == Within::Page
+        && held_at(0).is_none()
         && let Some(end) = front_matter_end(lines)
     {
         blocks.push(Block::Opaque(lines[..end].to_vec()));
@@ -504,7 +614,10 @@ fn parse<'a>(lines: &[&'a str], options: Options, within: Within) -> Parsed<'a> 
         let start = index;
         touches.push(start > 0 && !is_blank(lines[start - 1]));
         starts.push(start);
-        if jinja::is_kept(line) && !(LIST_ITEM.is_match(line) && leading_spaces(line) < 4) {
+        if let Some(range) = held_at(start) {
+            index = range.end;
+            blocks.push(Block::Held(lines[range.clone()].to_vec()));
+        } else if jinja::is_kept(line) && !(LIST_ITEM.is_match(line) && leading_spaces(line) < 4) {
             index = run_end(lines, index + 1, jinja::is_kept);
             blocks.push(Block::Kept {
                 lines: lines[start..index].to_vec(),
@@ -566,7 +679,11 @@ fn parse<'a>(lines: &[&'a str], options: Options, within: Within) -> Parsed<'a> 
     }
     keep_touching_as_written(&mut blocks, &touches, &starts, lines);
     debug_assert_eq!(blocks.len(), touches.len());
-    Parsed { blocks, touches }
+    Parsed {
+        blocks,
+        touches,
+        starts,
+    }
 }
 
 /// Return the block of the text opening on `lines[start]`, read with `options`, and the index past
@@ -853,7 +970,7 @@ fn keep_touching_as_written<'a>(
         let apart = |block: &Block| {
             matches!(
                 block,
-                Block::Heading(..) | Block::Kept { .. } | Block::Opaque(_)
+                Block::Heading(..) | Block::Held(_) | Block::Kept { .. } | Block::Opaque(_)
             )
         };
         let admonition_pair = matches!(blocks[index], Block::Admonition { .. })
@@ -1083,6 +1200,7 @@ pub(crate) fn format_quote(
     let parsed = Parsed {
         blocks: vec![block],
         touches: vec![false],
+        starts: vec![0],
     };
     Some(render(&parsed, width, Within::Page, options))
 }
@@ -1553,9 +1671,16 @@ pub(crate) fn leading_spaces(line: &str) -> usize {
 mod tests {
     use super::*;
 
+    /// Return `text` written once as `settings` set.
+    fn written(text: &str, settings: &Settings) -> String {
+        format_page(text, settings, &Flavor::default(), &[])
+            .unwrap()
+            .text
+    }
+
     /// Return `text` formatted with the defaults.
     fn format(text: &str) -> String {
-        format_page(text, &Settings::default(), &Flavor::default()).unwrap()
+        written(text, &Settings::default())
     }
 
     #[test]
@@ -1593,7 +1718,7 @@ mod tests {
                 line_width,
                 ..Settings::default()
             };
-            let format = |text: &str| format_page(text, &settings, &Flavor::default()).unwrap();
+            let format = |text: &str| written(text, &settings);
             assert_eq!(format(&table(201)), table(201));
             assert!(format(&table(200)).starts_with(&format!("| a{} | b |\n", " ".repeat(199))));
         }
@@ -1638,16 +1763,25 @@ mod tests {
         let long = "word ".repeat(40);
         let text = format!("{long}\n  second   line\n\n- item\nlazy\n  - nested\n    more\n");
         assert_eq!(
-            format_page(&text, &settings, &Flavor::default()).unwrap(),
+            written(&text, &settings),
             format!(
                 "{}\nsecond   line\n\n* item\n  lazy\n    * nested\n      more\n",
                 long.trim_end()
             )
         );
         let shielded = "text\n      ```\nmore\n";
-        assert_eq!(
-            format_page(shielded, &settings, &Flavor::default()).unwrap(),
-            "text\n    ```\nmore\n"
-        );
+        assert_eq!(written(shielded, &settings), "text\n    ```\nmore\n");
+    }
+
+    #[test]
+    fn a_page_holding_a_run_of_lines_names_the_lines_it_takes() {
+        let text = "a\nb\n\n# T   #\n\n-   c\n\nd   e\n";
+        let settings = Settings::default();
+        let spans = spans(text, &settings, &Flavor::default()).unwrap();
+        assert_eq!(spans, [0..2, 3..4, 5..6, 7..8]);
+        let held = std::slice::from_ref(&(3..6));
+        let page = format_page(text, &settings, &Flavor::default(), held).unwrap();
+        assert_eq!(page.text, "a b\n\n\n# T   #\n\n-   c\n\nd e\n");
+        assert_eq!(page.held, held);
     }
 }

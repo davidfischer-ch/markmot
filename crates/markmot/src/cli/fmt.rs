@@ -244,7 +244,7 @@ fn escaped(text: &str) -> String {
 }
 
 /// Write `message` to the standard error, on a line of its own.
-fn warn(message: &str) {
+pub(super) fn warn(message: &str) {
     // Nothing is left to report on once the standard error is closed.
     let _ = writeln!(io::stderr(), "markmot: {}", escaped(message));
 }

@@ -13,4 +13,6 @@
 * Jinja, as the mkdocs-macros plugin reads it, is kept whole. A tag the lexer rejects leaves the
   page as written under a `mkdocs.yml` with that plugin, and is text without a `mkdocs.yml`.
   The library takes either, by `Flavor::unread_jinja`.
+* A block whose render would change is kept as written with the ones beside it, and the rest of its
+  page is formatted.
 * Three settings: `line-width`, `bullet` and `blank-lines-before-heading`.
