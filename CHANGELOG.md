@@ -13,4 +13,5 @@ The first version.
 * Three settings: `line-width`, `bullet` and `blank-lines-before-heading`.
 * The Rust library has three functions. `format` formats a text. `format_page` also gives the lines
   left as written. `compare` only compares two texts.
+* `docs/automate.md` has files to copy for AI agents, pre-commit, GitHub Actions and GitLab CI.
 * The Python package, for Python 3.14 and later: `markmot.format` and the command.

@@ -22,13 +22,9 @@ When one file cannot be read, markmot reports it and formats the others.
 * `.gitignore` is not read.
 * `.git`, `.github`, `.gitlab`, `.venv`, `venv`, `node_modules` and `target` are skipped.
 
-A file or a folder you name yourself is always formatted, even one of these. If you run markmot from
-a pre-commit hook, the hook names each file of the commit. To leave the GitHub and GitLab templates
-out, add this to the configuration of the hook:
-
-```yaml
-exclude: ^\.(github|gitlab)/
-```
+A file or a folder you name yourself is always formatted, even one of these. A hook names each file.
+In [the examples](automate.md), the script for Claude Code and Cursor and the pre-commit hook leave
+the GitHub and GitLab templates out.
 
 
 ## How a file is replaced

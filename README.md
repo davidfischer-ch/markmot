@@ -101,6 +101,12 @@ You can also give a setting on the command line: `markmot fmt --line-width 80 do
 [The style] shows what markmot writes for each kind of block.
 
 
+## Run it automatically
+
+[Run markmot automatically] has files to copy for Claude Code, Cursor, opencode, pre-commit, GitHub
+Actions and GitLab CI. An AI agent's pages are then formatted as it writes them.
+
+
 ## MkDocs
 
 markmot reads your `mkdocs.yml` to find out which extensions your site uses. It supports
@@ -181,6 +187,7 @@ markmot is built with.
 [Apache 2.0]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-APACHE
 [Contributing]: https://github.com/davidfischer-ch/markmot/blob/main/CONTRIBUTING.md
 [MIT]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-MIT
+[Run markmot automatically]: https://github.com/davidfischer-ch/markmot/blob/main/docs/automate.md
 [Security]: https://github.com/davidfischer-ch/markmot/blob/main/SECURITY.md
 [The Python package]: https://github.com/davidfischer-ch/markmot/blob/main/docs/python.md
 [The command]: https://github.com/davidfischer-ch/markmot/blob/main/docs/command.md
