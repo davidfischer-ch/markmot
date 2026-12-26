@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="markmot">
+  <circle cx="50" cy="66" r="25" fill="#8F5B34"/><circle cx="206" cy="66" r="25" fill="#8F5B34"/>
+  <circle cx="47" cy="63" r="12" fill="#E3AE78"/><circle cx="209" cy="63" r="12" fill="#E3AE78"/>
+  <path d="M128 24 C188 24 220 66 224 122 C230 192 190 236 128 236 C66 236 26 192 32 122 C36 66 68 24 128 24 Z" fill="#8F5B34"/>
+  <ellipse cx="96" cy="184" rx="42" ry="35" fill="#F9ECD8"/><ellipse cx="160" cy="184" rx="42" ry="35" fill="#F9ECD8"/>
+  <path d="M92 104 L92 56 L128 88 L164 56 L164 104" fill="none" stroke="#F9ECD8" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="67" cy="132" r="14" fill="#241812"/><circle cx="189" cy="132" r="14" fill="#241812"/>
+  <circle cx="72" cy="127" r="5" fill="#FFFFFF"/><circle cx="194" cy="127" r="5" fill="#FFFFFF"/>
+  <path d="M128 120 L128 156" stroke="#241812" stroke-width="14" stroke-linecap="round"/>
+  <path d="M105 152 L151 152 L128 178 Z" fill="#241812" stroke="#241812" stroke-width="9" stroke-linejoin="round"/>
+  <path d="M112 197 L144 197 L142 221 L114 221 Z" fill="#FFFFFF" stroke="#241812" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M128 197 L128 221" stroke="#241812" stroke-width="4"/>
+</svg>

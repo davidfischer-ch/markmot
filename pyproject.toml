@@ -24,8 +24,7 @@ classifiers = [
 ]
 
 [project.urls]
-# TODO: the address of the public repository, the one `Cargo.toml` holds.
-Repository = 'https://example.org/markmot'
+Repository = 'https://github.com/davidfischer-ch/markmot'
 
 [project.scripts]
 markmot = 'markmot._markmot:run_command'

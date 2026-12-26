@@ -1,5 +1,7 @@
 # markmot
 
+<img src="https://raw.githubusercontent.com/davidfischer-ch/markmot/main/docs/images/logo.svg" alt="A marmot holding a page with a nested list" width="180">
+
 markmot formats Markdown files without changing how they render on GitHub and GitLab.
 It also writes lists the way MkDocs needs them.
 
@@ -35,12 +37,31 @@ Pack the car:
 Now "its pegs" is under "the tent" everywhere.
 
 
+## Strengths
+
+* **Nested lists suit GitHub, GitLab and MkDocs.** markmot indents each level by four spaces, which
+  all three understand.
+* **A line break made with two spaces stays.** markmot keeps the two spaces, which GitHub, GitLab
+  and MkDocs all understand.
+* **Link definitions stay where you wrote them.** A line such as `[map]: https://example.org` does
+  not move.
+* **Jinja tags stay out of your lists** if your site uses mkdocs-macros. An `{% endif %}` right
+  after a list is still after the list.
+* **Unusual blocks are safe.** markmot leaves footnotes, definition lists and anything it is unsure
+  of as you wrote them, and formats the rest of the page.
+* **One difficult page does not stop the others.** markmot reports it and goes on.
+* **Once is enough.** Formatting a page again changes nothing.
+* **It is fast.** `markmot fmt --check` reads the 185 pages that document MkDocs, Material for
+  MkDocs and uv in 0.3 s on a laptop.
+* **It is one program**, with no plugin to install. You can also call it from Python and Rust.
+
+
 ## Install
 
-markmot is not published yet. Install it from a clone of the repository, with Rust 1.97 or later:
+markmot is not on crates.io or PyPI yet. Install the command from GitHub, with Rust 1.97 or later:
 
 ```sh
-cargo install --path crates/markmot
+cargo install --locked --git https://github.com/davidfischer-ch/markmot markmot
 ```
 
 
@@ -114,7 +135,7 @@ The command comes with the crate. To use the library alone, turn the default fea
 
 ```toml
 [dependencies]
-markmot = { version = "0.1.0", default-features = false }
+markmot = { git = "https://github.com/davidfischer-ch/markmot", default-features = false }
 ```
 
 
@@ -157,12 +178,10 @@ slow page, read [Security].
 [MIT] or [Apache 2.0], as you choose. `LICENSE-THIRD-PARTY.txt` holds the licences of the libraries
 markmot is built with.
 
-<!-- TODO: the address of the public repository, the one `Cargo.toml` holds. -->
-
-[Apache 2.0]: https://example.org/markmot/blob/main/LICENSE-APACHE
-[Contributing]: https://example.org/markmot/blob/main/CONTRIBUTING.md
-[MIT]: https://example.org/markmot/blob/main/LICENSE-MIT
-[Security]: https://example.org/markmot/blob/main/SECURITY.md
-[The Python package]: https://example.org/markmot/blob/main/docs/python.md
-[The command]: https://example.org/markmot/blob/main/docs/command.md
-[The style]: https://example.org/markmot/blob/main/docs/style.md
+[Apache 2.0]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-APACHE
+[Contributing]: https://github.com/davidfischer-ch/markmot/blob/main/CONTRIBUTING.md
+[MIT]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-MIT
+[Security]: https://github.com/davidfischer-ch/markmot/blob/main/SECURITY.md
+[The Python package]: https://github.com/davidfischer-ch/markmot/blob/main/docs/python.md
+[The command]: https://github.com/davidfischer-ch/markmot/blob/main/docs/command.md
+[The style]: https://github.com/davidfischer-ch/markmot/blob/main/docs/style.md

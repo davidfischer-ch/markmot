@@ -15,15 +15,15 @@ panic. Open an issue for it.
 
 ## Report a problem
 
-<!-- TODO: the private address, once the public repository exists. -->
+Please do not open a public issue. Use the [private form] on GitHub. Only the maintainer can read
+your report. Send the text or the command, the version of markmot, and what you saw.
 
-Please do not open a public issue. Send the text or the command, the version of markmot, and what
-you saw.
-
-One person maintains markmot in their spare time. Expect a first answer within two weeks.
+One person maintains markmot in their spare time, and answers as soon as they can.
 The changelog will thank you by name, unless you prefer not.
 
 
 ## Versions
 
 Only the latest version gets fixes.
+
+[private form]: https://github.com/davidfischer-ch/markmot/security/advisories/new

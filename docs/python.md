@@ -6,8 +6,8 @@ file.
 
 ## Install
 
-It is not published yet. Install it from a clone of the repository, with Python 3.14 or later and
-Rust 1.97 or later:
+It is not on PyPI yet. Install it from a clone of the repository, with Python 3.14 or later and Rust
+1.97 or later:
 
 ```sh
 pip install .
