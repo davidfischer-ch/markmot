@@ -1,11 +1,13 @@
-//! Markmot formats Markdown, and leaves a page untouched when its render would change.
+//! Markmot formats Markdown without changing how it renders.
 //!
-//! [`format()`] returns the text written in the layout [`Settings`] set, once the page is found to
-//! render the same before and after to CommonMark, GitHub and GitLab, its lists and nested blocks
-//! where Python-Markdown, which MkDocs renders with, reads them too. Any other page is a
-//! [`Refusal`]. The library reads no file: the [`Flavor`] of a page comes from the text of its
-//! `mkdocs.yml`, a [`SiteConfig`] when that file inherits from another, or is built from
-//! [`Flavor::plain`].
+//! [`format()`] takes a text and returns it formatted. It compares the text before and after, as
+//! CommonMark, GitHub and GitLab read it. When it cannot format a text safely, it returns a
+//! [`Refusal`].
+//!
+//! [`Settings`] holds the three settings of the style. [`Flavor`] describes the site the page
+//! belongs to. Build a flavor from the text of a `mkdocs.yml`, or use the default one if there is no
+//! such file. If the `mkdocs.yml` inherits from another file, use a [`SiteConfig`]. These
+//! functions read no file.
 //!
 //! ```
 //! use markmot::{Flavor, Settings, format};
@@ -15,9 +17,8 @@
 //! assert_eq!(formatted, "* one\n* two\n    * nested\n");
 //! ```
 //!
-//! The feature `cli`, on by default, adds the command `markmot` and what it depends on, which reads
-//! and writes files (`cli::run`). A program that calls the library alone turns it off with
-//! `default-features = false`.
+//! The command `markmot` comes with the feature `cli`, which is on by default. To use the library
+//! alone, set `default-features = false`.
 
 use std::ops::RangeInclusive;
 use std::panic::{self, AssertUnwindSafe};

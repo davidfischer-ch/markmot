@@ -34,14 +34,13 @@ const MAX_INHERITED: usize = 10;
 /// The settings a file or the command line gives, `None` for one it leaves out.
 #[derive(Args, Clone, Copy, Debug, Default)]
 pub(crate) struct Choices {
-    /// The characters a line holds at most, or false to keep the lines of each paragraph as typed
-    /// [default: 100].
+    /// Maximum length of a line, or false to keep the line breaks as typed [default: 100].
     #[arg(long, value_name = "WIDTH")]
     line_width: Option<LineWidth>,
-    /// The marker of unordered lists, * or - [default: *].
+    /// Bullet of the lists, * or - [default: *].
     #[arg(long, value_name = "MARKER", allow_hyphen_values = true)]
     bullet: Option<Bullet>,
-    /// The blank lines above a heading of level 1 or 2, 1 or 2 [default: 2].
+    /// Blank lines before a heading of level 1 or 2: 1 or 2 [default: 2].
     #[arg(long, value_name = "COUNT")]
     blank_lines_before_heading: Option<HeadingGap>,
 }

@@ -45,7 +45,7 @@ def test_the_command_formats_a_page_of_the_standard_input(tmp_path: Path) -> Non
 
 
 def test_the_command_ends_on_the_exit_codes_of_the_crate(tmp_path: Path) -> None:
-    """0, 1 and 2 mean what the README lists, for a wrong argument too."""
+    """0, 1 and 2 mean what `docs/command.md` lists, for a wrong argument too."""
     page = tmp_path / os.fsdecode(b'caf\xe9.md')
     page.write_text('- a\n')
     assert run('fmt', '--check', os.fsencode(page)).returncode == 1

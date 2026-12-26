@@ -26,7 +26,7 @@ const FAILURE: u8 = 1;
 /// The exit code of a wrong file, setting or argument, and of a panic.
 const USAGE: u8 = 2;
 
-/// Format Markdown pages, and leave a page as written when its render would change.
+/// Format Markdown files without changing how they render.
 #[derive(Debug, Parser)]
 #[command(name = "markmot", bin_name = "markmot", version)]
 struct Arguments {
@@ -38,7 +38,7 @@ struct Arguments {
 /// A subcommand.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Format pages in place, or a page from the standard input to the standard output.
+    /// Format files and folders.
     Fmt(fmt::Arguments),
 }
 

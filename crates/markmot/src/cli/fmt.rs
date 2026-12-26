@@ -20,18 +20,18 @@ const STANDARD_INPUT: &str = "-";
 /// The arguments of `markmot fmt`.
 #[derive(Args, Debug)]
 pub(crate) struct Arguments {
-    /// List the pages that would change, write nothing, and exit with 1 when there is one or when
-    /// a page cannot be formatted.
+    /// List the pages that would change, without writing them. Exit with 1 if there are any, or if a
+    /// page cannot be formatted.
     #[arg(long)]
     check: bool,
-    /// Print what would change as a unified diff, write nothing, and exit as --check does.
+    /// Show what would change, without writing it. Exit with 1 as --check does.
     #[arg(long)]
     diff: bool,
     /// The settings given on the command line, which take precedence over a file's.
     #[command(flatten)]
     choices: Choices,
-    /// The pages, and the folders whose .md and .markdown pages are formatted; - alone reads a page
-    /// from the standard input and writes it to the standard output.
+    /// Files to format, or folders with .md and .markdown files. Use - to read standard input and
+    /// write standard output.
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
 }

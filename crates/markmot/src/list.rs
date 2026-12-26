@@ -285,7 +285,7 @@ fn close_under_block(items: &mut [Item]) {
 
 /// Set which nested blocks are `placed`: the ones four spaces past their item's marker, where
 /// Python-Markdown and CommonMark both read them in the item. Which blocks stay as written is
-/// stated in `docs/style.md`, "Lists".
+/// stated in `docs/exceptions.md`, "Lists".
 fn place(items: &mut [Item]) {
     let columns: Vec<(usize, usize)> = items
         .iter()

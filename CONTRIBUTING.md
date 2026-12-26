@@ -1,31 +1,30 @@
 # Contributing
 
-The most useful contribution is a page: one that renders otherwise once formatted, that a second run
-changes again, or that is laid out in a way no author would write.
+The best way to help is to send a page that markmot gets wrong. It may render differently
+afterwards, change again on a second run, or come out ugly.
 
 
 ## Report a page
 
 1. Cut the page down to the few lines that still show the problem.
-2. Give those lines in a fence, the command, its output, and the version (`markmot --version`).
-3. Say which renderer reads them otherwise: GitHub, GitLab, CommonMark or MkDocs.
-   For MkDocs, add the `markdown_extensions` and the `plugins` of the `mkdocs.yml`.
+2. Send those lines, the command you ran, what it printed, and the version (`markmot --version`).
+3. Say where the page looks wrong: GitHub, GitLab or MkDocs. For MkDocs, add the
+   `markdown_extensions` and the `plugins` of your `mkdocs.yml`.
 
-A page that crashes the formatter, or takes it far longer than its length explains, goes through
-[SECURITY.md](SECURITY.md) instead.
+If the page crashes markmot or takes very long, follow [SECURITY.md](SECURITY.md) instead.
 
 
 ## Propose a change
 
-Open an issue before you write one that changes the output. The style is one opinion, with three
-settings and no fourth planned: a change to it rewrites the pages of everyone who uses it.
+You can send a bug fix directly, with the page it fixes.
 
-A correction needs no issue. Send it with the page it corrects.
+Open an issue first if your change affects what markmot writes. Everyone's pages would change with
+it. For the same reason, markmot has three settings, and no fourth is planned.
 
 
 ## Build and test
 
-It takes Rust 1.97 or later, [cargo-nextest](https://nexte.st/) and
+You need Rust 1.97 or later, [cargo-nextest](https://nexte.st/) and
 [cargo-deny](https://embarkstudios.github.io/cargo-deny/).
 
 ```sh
@@ -36,28 +35,38 @@ cargo test --doc --locked
 cargo deny check
 ```
 
-The README gives the commands of the Python package.
+[The Python package](docs/python.md) explains how to build and test the package.
+
+After a change to `Cargo.lock`, update `LICENSE-THIRD-PARTY.txt` with
+[cargo-about](https://github.com/EmbarkStudios/cargo-about):
+
+```sh
+cargo install --locked --features cli --version 0.9.3 cargo-about
+cargo fetch --locked
+python scripts/licences.py
+```
 
 
 ## Add a case
 
-Each behaviour is a folder of `crates/markmot/tests/fixtures/<kind>/`, named for what it shows:
+Each test case is a folder in `crates/markmot/tests/fixtures/<kind>/`. Its name says what it shows.
 
-| File          | Holds                                                    |
-|---------------|----------------------------------------------------------|
-| `input.md`    | The page as typed, a few lines long                      |
-| `expected.md` | What `markmot fmt` writes with the defaults              |
-| `mkdocs.yml`  | How the site reads the page, when the case depends on it |
+| File          | Content                                              |
+|---------------|------------------------------------------------------|
+| `input.md`    | A page of a few lines                                |
+| `expected.md` | What markmot should write, with the default settings |
+| `mkdocs.yml`  | Only if the case needs one                           |
 
-1. Write both pages by hand, then run the tests: the case fails before the change it covers.
-2. Make the change. The tests format each page under the other settings as well, several widths
-   among them, and check that it renders the same and that a second run changes nothing.
-3. Describe the behaviour in `docs/style.md`, and in the changelog under "Unreleased".
+1. Write the files, then run the tests. Your case should fail.
+2. Make your change, then run the tests again. They also try the page with other settings, and check
+   that a second run changes nothing.
+3. Describe the change in `docs/style.md` or `docs/exceptions.md`, and in the changelog, under
+   "Unreleased".
 
-The check covers no Python-Markdown. After a change to lists or blocks, run
-`scripts/render_sweep.py` on a folder of pages you know: its first lines tell how.
+The tests do not run MkDocs. If you change how lists or blocks are written, also run
+`scripts/render_sweep.py` on a folder of pages. The top of the script explains how.
 
 
 ## Licence
 
-A contribution is under both licences of the project, MIT and Apache 2.0, with no other condition.
+By contributing, you agree that your work is published under both MIT and Apache 2.0.

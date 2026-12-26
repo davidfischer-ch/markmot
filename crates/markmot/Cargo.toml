@@ -1,6 +1,6 @@
 [package]
 name = "markmot"
-description = "A Markdown formatter that leaves a page untouched when its render would change"
+description = "A Markdown formatter that does not change how your pages render"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

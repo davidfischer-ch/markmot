@@ -1,7 +1,7 @@
 """
-A Markdown formatter that leaves a page untouched when its render would change.
+A Markdown formatter that does not change how your pages render.
 
-`format` returns a page laid out anew, and raises `RefusedError` for a page to be kept as typed.
+`format` returns the formatted text. It raises `RefusedError` when the text must be kept as it is.
 """
 
 from ._markmot import RefusedError, __version__, format
