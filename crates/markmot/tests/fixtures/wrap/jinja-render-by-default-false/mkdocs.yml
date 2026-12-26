@@ -1,0 +1,3 @@
+plugins:
+  - macros:
+      render_by_default: false

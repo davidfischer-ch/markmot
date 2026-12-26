@@ -1,0 +1,3 @@
+# A project without mkdocs-macros: `{#id}` is an attribute list, no Jinja comment.
+plugins:
+  - search

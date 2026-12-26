@@ -1,0 +1,36 @@
+[package]
+name = "markmot"
+description = "A Markdown formatter that leaves a page untouched when its render would change"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+readme = "../../README.md"
+keywords = ["markdown", "formatter", "commonmark", "mkdocs"]
+categories = ["command-line-utilities", "development-tools", "text-processing"]
+
+[dependencies]
+clap.workspace = true
+comrak.workspace = true
+minijinja.workspace = true
+regex.workspace = true
+serde.workspace = true
+similar.workspace = true
+toml.workspace = true
+unicode-width.workspace = true
+yaml-rust2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+libtest-mimic.workspace = true
+
+[[test]]
+name = "fixtures"
+harness = false
+
+[lints]
+workspace = true

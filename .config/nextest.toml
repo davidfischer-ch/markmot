@@ -1,0 +1,6 @@
+# The CI run reports every failure, its JUnit report at target/nextest/ci/junit.xml.
+[profile.ci]
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

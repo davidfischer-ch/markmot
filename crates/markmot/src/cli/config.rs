@@ -1,0 +1,343 @@
+//! The settings and the flavor of a page, from the files above it.
+//!
+//! Each file is searched from the page's folder up, the root of the repository (the folder holding
+//! `.git`) the last one read; outside a repository, the current folder when it holds the page, else
+//! the folder named on the command line. A file is read once, and only when it is a regular file
+//! under that last folder. No error quotes a line of one.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::{env, fmt, fs};
+
+use clap::Args;
+use markmot::{
+    Bullet, Flavor, HeadingGap, LineWidth, SettingError, Settings, SiteConfig, SiteError,
+};
+use serde::Deserialize;
+use toml::{Spanned, Value};
+
+use super::pages;
+
+/// The file holding settings alone.
+const OWN_FILE: &str = "markmot.toml";
+/// The file holding settings under `[tool.markmot]`.
+const PYTHON_FILE: &str = "pyproject.toml";
+/// The files a site's extensions are read from, the first one found in a folder.
+const SITE_FILES: [&str; 2] = ["mkdocs.yml", "mkdocs.yaml"];
+/// The files a `mkdocs.yml` inherits from at most, one through the other.
+const MAX_INHERITED: usize = 10;
+
+/// The settings a file or the command line gives, `None` for one it leaves out.
+#[derive(Args, Clone, Copy, Debug, Default)]
+pub(crate) struct Choices {
+    /// The characters a line holds at most, or false to keep the lines of each paragraph as typed
+    /// [default: 100].
+    #[arg(long, value_name = "WIDTH")]
+    line_width: Option<LineWidth>,
+    /// The marker of unordered lists, * or - [default: *].
+    #[arg(long, value_name = "MARKER", allow_hyphen_values = true)]
+    bullet: Option<Bullet>,
+    /// The blank lines above a heading of level 1 or 2, 1 or 2 [default: 2].
+    #[arg(long, value_name = "COUNT")]
+    blank_lines_before_heading: Option<HeadingGap>,
+}
+
+impl Choices {
+    /// Return `settings` with each setting `self` gives in place of its own.
+    pub(crate) fn over(self, settings: Settings) -> Settings {
+        Settings {
+            line_width: self.line_width.unwrap_or(settings.line_width),
+            bullet: self.bullet.unwrap_or(settings.bullet),
+            blank_lines_before_heading: self
+                .blank_lines_before_heading
+                .unwrap_or(settings.blank_lines_before_heading),
+        }
+    }
+}
+
+/// The settings of a file, as TOML holds them.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Table {
+    /// A number, or `false`.
+    line_width: Option<Spanned<Value>>,
+    /// A string.
+    bullet: Option<Spanned<Value>>,
+    /// A number.
+    blank_lines_before_heading: Option<Spanned<Value>>,
+}
+
+/// A `pyproject.toml`, the tables of other tools left out.
+#[derive(Debug, Deserialize)]
+struct Project {
+    /// `[tool]`.
+    tool: Option<Tool>,
+}
+
+/// The `[tool]` table of a `pyproject.toml`.
+#[derive(Debug, Deserialize)]
+struct Tool {
+    /// `[tool.markmot]`.
+    markmot: Option<Table>,
+}
+
+/// A settings file that cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Broken {
+    /// Its path.
+    path: PathBuf,
+    /// The line that is wrong, counted from 1, when one is known.
+    line: Option<usize>,
+    /// What is wrong.
+    reason: String,
+}
+
+impl Broken {
+    /// Return the error of the file at `path`, wrong for `reason` as a whole.
+    fn whole(path: &Path, reason: impl fmt::Display) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            line: None,
+            reason: reason.to_string(),
+        }
+    }
+
+    /// Return the error of the file at `path` holding `text`, wrong for `reason` at `offset`.
+    fn at(path: &Path, text: &str, offset: Option<usize>, reason: impl fmt::Display) -> Self {
+        let line = offset
+            .and_then(|offset| text.get(..offset))
+            .map(|above| above.matches('\n').count() + 1);
+        Self {
+            line,
+            ..Self::whole(path, reason)
+        }
+    }
+
+    /// Return the error of the site configuration at `path`.
+    fn site(path: &Path, error: &SiteError) -> Self {
+        Self {
+            line: error.line(),
+            ..Self::whole(path, error)
+        }
+    }
+}
+
+impl fmt::Display for Broken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.path.display())?;
+        if let Some(line) = self.line {
+            write!(formatter, ":{line}")?;
+        }
+        write!(formatter, ": {}", self.reason)
+    }
+}
+
+/// The settings and the flavors of the folders of a run, each file read once.
+pub(crate) struct Layouts {
+    /// The settings of the command line.
+    choices: Choices,
+    /// The current folder, `None` when it is gone.
+    current: Option<PathBuf>,
+    /// What the settings file of each folder gives.
+    settings: Read<Choices>,
+    /// What the site file of each folder gives.
+    flavors: Read<Flavor>,
+}
+
+/// What a file gives, `None` where there is none, by the folder it is in and the last folder the
+/// search that read it goes up to.
+type Read<T> = HashMap<(PathBuf, PathBuf), Result<Option<T>, Broken>>;
+
+impl Layouts {
+    /// Return the layouts of a run, `choices` taking precedence over any file.
+    pub(crate) fn new(choices: Choices) -> Self {
+        Self {
+            choices,
+            current: env::current_dir().and_then(fs::canonicalize).ok(),
+            settings: Read::new(),
+            flavors: Read::new(),
+        }
+    }
+
+    /// Return the settings and the flavor of the pages of `folder`, found under the folder `named`
+    /// on the command line: the settings of the nearest `markmot.toml`, or `pyproject.toml` with a
+    /// `[tool.markmot]` table, the first one read before the second in one folder, and the flavor
+    /// the nearest `mkdocs.yml` sets; the defaults without them.
+    pub(crate) fn of(&mut self, folder: &Path, named: &Path) -> Result<(Settings, Flavor), Broken> {
+        let top = &self.top(folder, named).to_path_buf();
+        let settings = nearest(&mut self.settings, folder, top, choices_in)?;
+        let flavor = nearest(&mut self.flavors, folder, top, flavor_in)?;
+        let settings = settings.unwrap_or_default().over(Settings::default());
+        Ok((self.choices.over(settings), flavor.unwrap_or_default()))
+    }
+
+    /// Return the last folder searched for the pages of `folder`, found under `named`.
+    fn top<'a>(&'a self, folder: &'a Path, named: &'a Path) -> &'a Path {
+        folder
+            .ancestors()
+            .find(|folder| folder.join(".git").exists())
+            .or(self
+                .current
+                .as_deref()
+                .filter(|current| folder.starts_with(current)))
+            .unwrap_or(named)
+    }
+}
+
+/// Return what `read` gives in the nearest folder from `folder` up to `top`, taken from `found`, or
+/// added to it.
+fn nearest<T: Clone>(
+    found: &mut Read<T>,
+    folder: &Path,
+    top: &Path,
+    read: impl Fn(&Path, &Path) -> Result<Option<T>, Broken>,
+) -> Result<Option<T>, Broken> {
+    for folder in folder.ancestors() {
+        let own = found
+            .entry((folder.to_path_buf(), top.to_path_buf()))
+            .or_insert_with(|| read(folder, top));
+        if !matches!(own, Ok(None)) {
+            return own.clone();
+        }
+        if folder == top {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Return the settings a file of `folder` gives, a repository's or a run's whose last folder is
+/// `top`.
+fn choices_in(folder: &Path, top: &Path) -> Result<Option<Choices>, Broken> {
+    let path = folder.join(OWN_FILE);
+    if let Some((_, text)) = read_if_any(&path, top)? {
+        let table = toml::from_str(&text).map_err(|error| wrong_toml(&path, &text, &error))?;
+        return choices_of(table, &path, &text).map(Some);
+    }
+    let path = folder.join(PYTHON_FILE);
+    let Some((_, text)) = read_if_any(&path, top)? else {
+        return Ok(None);
+    };
+    let project: Project =
+        toml::from_str(&text).map_err(|error| wrong_toml(&path, &text, &error))?;
+    project
+        .tool
+        .and_then(|tool| tool.markmot)
+        .map(|table| choices_of(table, &path, &text))
+        .transpose()
+}
+
+/// Return the error of the file at `path`, whose `text` TOML reads up to `error`.
+fn wrong_toml(path: &Path, text: &str, error: &toml::de::Error) -> Broken {
+    let offset = error.span().map(|span| span.start);
+    Broken::at(path, text, offset, error.message())
+}
+
+/// Return the settings `table` gives, read from the file at `path` holding `text`.
+fn choices_of(table: Table, path: &Path, text: &str) -> Result<Choices, Broken> {
+    // A width written as a string keeps its quotes, which no width has.
+    let written = |value: &Value| value.to_string();
+    let marker = |value: &Value| {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    };
+    Ok(Choices {
+        line_width: setting(table.line_width, written, path, text)?,
+        bullet: setting(table.bullet, marker, path, text)?,
+        blank_lines_before_heading: setting(table.blank_lines_before_heading, written, path, text)?,
+    })
+}
+
+/// Return the setting `value` gives, as `write` has it, read from the file at `path` holding
+/// `text`.
+fn setting<T: std::str::FromStr<Err = SettingError>>(
+    value: Option<Spanned<Value>>,
+    write: impl Fn(&Value) -> String,
+    path: &Path,
+    text: &str,
+) -> Result<Option<T>, Broken> {
+    value
+        .map(|value| {
+            write(value.get_ref())
+                .parse()
+                .map_err(|error| Broken::at(path, text, Some(value.span().start), error))
+        })
+        .transpose()
+}
+
+/// Return the flavor the site file of `folder` sets, what it inherits read under `top`.
+fn flavor_in(folder: &Path, top: &Path) -> Result<Option<Flavor>, Broken> {
+    for name in SITE_FILES {
+        let path = folder.join(name);
+        let Some((resolved, text)) = read_if_any(&path, top)? else {
+            continue;
+        };
+        let config = SiteConfig::parse(&text).map_err(|error| Broken::site(&path, &error))?;
+        return inherited(config, &path, resolved, top)?
+            .flavor()
+            .map(Some)
+            .map_err(|error| Broken::site(&path, &error));
+    }
+    Ok(None)
+}
+
+/// Return `config`, of the file at `path` that is the one at `resolved`, over the files it inherits
+/// from, one through the other, all under `top`.
+fn inherited(
+    config: SiteConfig,
+    path: &Path,
+    resolved: PathBuf,
+    top: &Path,
+) -> Result<SiteConfig, Broken> {
+    let mut configs = vec![config];
+    let mut read = vec![resolved];
+    while let Some(parent) = configs[configs.len() - 1]
+        .parent()
+        .map_err(|error| Broken::site(path, &error))?
+    {
+        let named = read[read.len() - 1].with_file_name(parent);
+        if read.len() > MAX_INHERITED {
+            let reason = format!("INHERIT over {MAX_INHERITED} levels");
+            return Err(Broken::whole(path, reason));
+        }
+        let found = read_if_any(&named, top)
+            .map_err(|broken| Broken::whole(path, format!("INHERIT: {}", broken.reason)))?;
+        let Some((resolved, text)) = found else {
+            return Err(Broken::whole(path, "INHERIT names no file"));
+        };
+        if read.contains(&resolved) {
+            return Err(Broken::whole(path, "INHERIT makes a cycle"));
+        }
+        configs.push(SiteConfig::parse(&text).map_err(|error| Broken::site(&resolved, &error))?);
+        read.push(resolved);
+    }
+    let mut configs = configs.into_iter().rev();
+    let root = configs.next().expect("the configuration given is one");
+    Ok(configs.fold(root, |parent, child| child.over(parent)))
+}
+
+/// Return the text of the settings file at `path` and the path its links lead to, `None` when there
+/// is none. One that leads out of `top`, to nothing, or to no regular file is an error.
+fn read_if_any(path: &Path, top: &Path) -> Result<Option<(PathBuf, String)>, Broken> {
+    let resolved = match fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return if path.is_symlink() {
+                Err(Broken::whole(path, "a link to a file that does not exist"))
+            } else {
+                Ok(None)
+            };
+        }
+        Err(error) => return Err(Broken::whole(path, error)),
+    };
+    if !resolved.starts_with(top) {
+        return Err(Broken::whole(
+            path,
+            "a link to a file outside the repository",
+        ));
+    }
+    let text = pages::read(&resolved).map_err(|error| Broken::whole(path, error))?;
+    Ok(Some((resolved, text)))
+}

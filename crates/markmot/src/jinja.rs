@@ -1,0 +1,708 @@
+//! The Jinja of a page mkdocs-macros renders, found with `MiniJinja`'s lexer, and the mask that
+//! hides it from the formatter.
+//!
+//! A tag on one line stands as one word of as many characters, which the fill moves but never
+//! splits. A line holding only tags, or one a tag spans past, is kept as written: it stands as one
+//! marker character, its indentation kept.
+
+use std::error::Error;
+use std::fmt;
+use std::ops::Range;
+
+use minijinja::machinery::{Token, tokenize};
+use minijinja::syntax::SyntaxConfig;
+use regex::Regex;
+use yaml_rust2::Yaml;
+
+use crate::flavor::SiteError;
+use crate::yaml;
+
+/// The first character of a tag's stand-in, the others being `PAD`: private-use characters, which
+/// no Markdown syntax reads and no line breaks at.
+const WORD: char = '\u{E000}';
+/// The character filling a tag's stand-in after its `WORD`, to the tag's width.
+const PAD: char = '\u{E001}';
+/// The stand-in for a kept line, or for the rest of a line from where a tag spanning lines opens.
+pub(crate) const KEPT: char = '\u{E002}';
+/// The stand-in for a line a tag opened above runs on, kept as written.
+pub(crate) const CONTINUED: char = '\u{E003}';
+/// The stand-in characters, which a page must not hold before it is masked.
+const RESERVED: [char; 4] = [WORD, PAD, KEPT, CONTINUED];
+
+/// The mkdocs-macros keys naming the block delimiters, with their defaults.
+const BLOCK: [(&str, &str); 2] = [
+    ("j2_block_start_string", "{%"),
+    ("j2_block_end_string", "%}"),
+];
+/// The mkdocs-macros keys naming the variable delimiters, with their defaults.
+const VARIABLE: [(&str, &str); 2] = [
+    ("j2_variable_start_string", "{{"),
+    ("j2_variable_end_string", "}}"),
+];
+/// The mkdocs-macros keys naming the comment delimiters, with their defaults.
+const COMMENT: [(&str, &str); 2] = [
+    ("j2_comment_start_string", "{#"),
+    ("j2_comment_end_string", "#}"),
+];
+
+/// The mkdocs-macros key setting whether a page that says nothing is rendered.
+const RENDER_BY_DEFAULT: &str = "render_by_default";
+
+/// The tags the lexer rejects past which the rest of a page is read as text: each one starts the
+/// lexer again.
+const MAX_UNREAD: usize = 100;
+
+/// What becomes of a page holding a tag the Jinja lexer rejects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnreadJinja {
+    /// The delimiter opening that tag is text, and the lexer goes on after it.
+    Text,
+    /// The page is a [`Refusal`](crate::Refusal).
+    #[default]
+    Refuse,
+}
+
+/// How mkdocs-macros reads the pages of a project.
+#[derive(Clone, Debug)]
+pub(crate) struct Dialect {
+    /// Its delimiters, as the lexer reads them.
+    syntax: SyntaxConfig,
+    /// A tag opening a `raw` block, at the end of a text.
+    raw: Regex,
+    /// The delimiters opening a block, a variable and a comment, the longest first.
+    openings: Vec<String>,
+    /// The delimiters around a comment.
+    comment: [String; 2],
+    /// What becomes of a page the lexer rejects.
+    pub(crate) unread: UnreadJinja,
+    /// Whether it renders a page whose front matter sets no `render_macros`.
+    render_by_default: bool,
+    /// Whether it renders some pages whatever they set, those of `force_render_paths`.
+    forces_render: bool,
+}
+
+impl Default for Dialect {
+    fn default() -> Self {
+        let delimiters: Vec<&str> = [BLOCK, VARIABLE, COMMENT]
+            .iter()
+            .flatten()
+            .map(|(_, default)| *default)
+            .collect();
+        Self::new(&delimiters).expect("the default delimiters build a syntax")
+    }
+}
+
+impl Dialect {
+    /// Return the dialect of six delimiters, in `BLOCK`, `VARIABLE`, `COMMENT` order.
+    fn new(delimiters: &[&str]) -> Result<Self, SiteError> {
+        let owned = |index: usize| delimiters[index].to_owned();
+        let syntax = SyntaxConfig::builder()
+            .block_delimiters(owned(0), owned(1))
+            .variable_delimiters(owned(2), owned(3))
+            .comment_delimiters(owned(4), owned(5))
+            .build()
+            .map_err(|_| SiteError::Delimiters)?;
+        let raw = Regex::new(&format!(
+            r"{}[-+]?\s*raw\s*[-+]?{}$",
+            regex::escape(delimiters[0]),
+            regex::escape(delimiters[1])
+        ))
+        .expect("an escaped delimiter builds a pattern");
+        let mut openings = vec![owned(0), owned(2), owned(4)];
+        openings.sort_by_key(|opening| std::cmp::Reverse(opening.len()));
+        Ok(Self {
+            syntax,
+            raw,
+            openings,
+            comment: [owned(4), owned(5)],
+            unread: UnreadJinja::default(),
+            render_by_default: true,
+            forces_render: false,
+        })
+    }
+
+    /// Return the dialect `config`, the settings of the `macros` plugin, sets, null for the
+    /// defaults. A delimiter left empty is the default one.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "yaml-rust2's `Yaml`, read for the shapes mkdocs-macros takes"
+    )]
+    pub(crate) fn from_config(config: &Yaml) -> Result<Self, SiteError> {
+        if !matches!(config, Yaml::Hash(_) | Yaml::Null) {
+            return Err(SiteError::Shape {
+                key: "macros",
+                takes: "keys and their values",
+            });
+        }
+        let text = |key: &'static str| match &config[key] {
+            Yaml::String(text) => Ok(text.as_str()),
+            Yaml::Null | Yaml::BadValue => Ok(""),
+            _ => Err(SiteError::Shape { key, takes: "text" }),
+        };
+        let mut delimiters = [""; 6];
+        for (index, (key, default)) in BLOCK.iter().chain(&VARIABLE).chain(&COMMENT).enumerate() {
+            let delimiter = text(key)?;
+            delimiters[index] = if delimiter.is_empty() {
+                default
+            } else {
+                delimiter
+            };
+        }
+        let mut dialect = Self::new(&delimiters)?;
+        dialect.render_by_default = match &config[RENDER_BY_DEFAULT] {
+            Yaml::Boolean(render) => *render,
+            Yaml::Null | Yaml::BadValue => true,
+            _ => {
+                return Err(SiteError::Shape {
+                    key: RENDER_BY_DEFAULT,
+                    takes: "true or false",
+                });
+            }
+        };
+        dialect.forces_render = !text("force_render_paths")?.trim().is_empty();
+        Ok(dialect)
+    }
+
+    /// Return whether mkdocs-macros renders a page of front matter `front_matter`: as its
+    /// `render_macros` sets, else as the project's `render_by_default`; any page when the project
+    /// forces some, which the path of the page alone would tell.
+    fn renders(&self, front_matter: Option<&str>) -> bool {
+        self.forces_render
+            || front_matter
+                .and_then(|yaml| yaml::load(yaml).ok())
+                .and_then(|document| document["render_macros"].as_bool())
+                .unwrap_or(self.render_by_default)
+    }
+
+    /// Return the byte offset of the delimiter opening the tag the lexer rejects in `body`, `from`
+    /// being the end of its last token, and the offset past that delimiter. The comments between
+    /// the two, of which the lexer gives no token, are passed over, the spaces around them
+    /// included.
+    fn rejected_opening(&self, body: &str, from: usize) -> (usize, usize) {
+        let [start, end] = &self.comment;
+        let past_spaces = |at: usize| body.len() - body[at..].trim_start().len();
+        let mut at = past_spaces(from);
+        while let Some(length) = body[at..]
+            .strip_prefix(start.as_str())
+            .and_then(|content| content.find(end.as_str()))
+        {
+            at = past_spaces(at + start.len() + length + end.len());
+        }
+        let found = body[at..].char_indices().find_map(|(offset, _)| {
+            let opening = self
+                .openings
+                .iter()
+                .find(|opening| body[at + offset..].starts_with(opening.as_str()))?;
+            Some((at + offset, at + offset + opening.len()))
+        });
+        found.unwrap_or((body.len(), body.len()))
+    }
+}
+
+/// Why a page's Jinja was not read.
+#[derive(Debug)]
+pub struct Rejected {
+    /// The line of the page the error names, if it names one.
+    pub line: Option<usize>,
+    /// The lexer's message.
+    pub message: String,
+}
+
+impl fmt::Display for Rejected {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.line {
+            Some(line) => write!(formatter, "{line}: {}", self.message),
+            None => formatter.write_str(&self.message),
+        }
+    }
+}
+
+impl Error for Rejected {}
+
+/// What a kept line takes back.
+#[derive(Debug)]
+enum Restore {
+    /// Its text from its first tag on, after what the formatter wrote before its `KEPT`.
+    After(String),
+    /// The whole of a line a tag opened above runs on, as written.
+    Continued(String),
+}
+
+/// A page with its Jinja masked.
+#[derive(Debug)]
+pub(crate) struct Masked {
+    /// The text the formatter reads.
+    pub(crate) text: String,
+    /// Whether the page is plain Markdown, nothing masked.
+    plain: bool,
+    /// What each kept line takes back, in page order.
+    kept: Vec<Restore>,
+    /// The tags each `WORD` stands for, in page order.
+    tags: Vec<String>,
+}
+
+impl Masked {
+    /// Return `formatted`, the masked text once formatted, with its tags and kept lines put back,
+    /// or `None` when it holds more or fewer stand-ins than the mask made.
+    pub(crate) fn restore(&self, formatted: &str) -> Option<String> {
+        if self.plain {
+            return Some(formatted.to_owned());
+        }
+        let mut kept = self.kept.iter();
+        let mut tags = self.tags.iter();
+        let mut lines = Vec::new();
+        for line in formatted.split('\n') {
+            lines.push(match line.find([KEPT, CONTINUED]) {
+                Some(position) => match kept.next()? {
+                    Restore::After(text) => restore_words(&line[..position], &mut tags)? + text,
+                    Restore::Continued(original) => original.clone(),
+                },
+                None => restore_words(line, &mut tags)?,
+            });
+        }
+        (kept.next().is_none() && tags.next().is_none()).then(|| lines.join("\n"))
+    }
+}
+
+/// Return the text of each run of Jinja in `text`, in page order, read in `dialect`: none when
+/// `dialect` is `None` or mkdocs-macros does not render the page; `None` when the lexer rejects it.
+pub(crate) fn tags(text: &str, dialect: Option<&Dialect>) -> Option<Vec<String>> {
+    let (front_matter, body_start) = front_matter(text);
+    let Some(dialect) = dialect.filter(|dialect| dialect.renders(front_matter)) else {
+        return Some(Vec::new());
+    };
+    let body = &text[body_start..];
+    let regions = regions(body, dialect).ok()?;
+    Some(
+        regions
+            .into_iter()
+            .map(|region| body[region].to_owned())
+            .collect(),
+    )
+}
+
+/// Return `text` with each tag's stand-in replaced by the next of `tags`.
+fn restore_words<'a>(text: &str, tags: &mut impl Iterator<Item = &'a String>) -> Option<String> {
+    let mut restored = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            WORD => restored.push_str(tags.next()?),
+            PAD => {}
+            _ => restored.push(character),
+        }
+    }
+    Some(restored)
+}
+
+/// Return whether `line` of a masked text is kept as written, or the rest of it from a tag on.
+pub(crate) fn is_kept(line: &str) -> bool {
+    line.contains([KEPT, CONTINUED])
+}
+
+/// Return whether `line` of a masked text continues a tag opened above it.
+pub(crate) fn is_continued(line: &str) -> bool {
+    line.contains(CONTINUED)
+}
+
+/// Return `text` masked for the formatter, its Jinja read in `dialect`: as is when `dialect` is
+/// `None` or mkdocs-macros does not render the page. A page the lexer rejects, or holding one of
+/// the characters the mask stands in with, is an error.
+pub(crate) fn mask(text: &str, dialect: Option<&Dialect>) -> Result<Masked, Rejected> {
+    let (front_matter, body_start) = front_matter(text);
+    let plain = || Masked {
+        text: text.to_owned(),
+        plain: true,
+        kept: Vec::new(),
+        tags: Vec::new(),
+    };
+    let Some(dialect) = dialect.filter(|dialect| dialect.renders(front_matter)) else {
+        return Ok(plain());
+    };
+    let lines = line_ranges(text);
+    let line_of = |offset: usize| lines.partition_point(|line| line.start <= offset) - 1;
+    if let Some(offset) = text.find(RESERVED) {
+        return Err(Rejected {
+            line: Some(line_of(offset) + 1),
+            message: "a private-use character U+E000 to U+E003, which stand for Jinja tags \
+                      while a page is formatted"
+                .to_owned(),
+        });
+    }
+    let regions = regions(&text[body_start..], dialect).map_err(|rejected| Rejected {
+        line: rejected
+            .line
+            .map(|line| line + text[..body_start].matches('\n').count()),
+        ..rejected
+    })?;
+    let regions = regions
+        .into_iter()
+        .map(|region| region.start + body_start..region.end + body_start);
+    let (kinds, inline) = classify(text, &lines, regions);
+    let mut masked = Masked {
+        text: String::with_capacity(text.len()),
+        plain: false,
+        kept: Vec::new(),
+        tags: Vec::new(),
+    };
+    for (index, kind) in kinds.iter().enumerate() {
+        let range = lines[index].clone();
+        let line = &text[range.clone()];
+        let prefix = &line[..line.len() - line.trim_start_matches([' ', '>']).len()];
+        if index > 0 {
+            masked.text.push('\n');
+        }
+        let end = match kind {
+            Kind::Plain => range.end,
+            Kind::Tail(start) => *start,
+            Kind::Whole => {
+                masked.text.push_str(prefix);
+                masked.text.push(KEPT);
+                masked
+                    .kept
+                    .push(Restore::After(line[prefix.len()..].to_owned()));
+                continue;
+            }
+            Kind::Continued => {
+                masked.text.push_str(prefix);
+                masked.text.push(CONTINUED);
+                masked.kept.push(Restore::Continued(line.to_owned()));
+                continue;
+            }
+        };
+        let mut at = range.start;
+        for region in inline[index].iter().filter(|region| region.end <= end) {
+            masked.text.push_str(&text[at..region.start]);
+            let tag = &text[region.clone()];
+            masked.text.push(WORD);
+            masked
+                .text
+                .extend(std::iter::repeat_n(PAD, tag.chars().count() - 1));
+            masked.tags.push(tag.to_owned());
+            at = region.end;
+        }
+        masked.text.push_str(&text[at..end]);
+        if let Kind::Tail(start) = kind {
+            masked.text.push(KEPT);
+            masked
+                .kept
+                .push(Restore::After(text[*start..range.end].to_owned()));
+        }
+    }
+    if text.ends_with('\n') {
+        masked.text.push('\n');
+    }
+    Ok(masked)
+}
+
+/// Return what the mask does with each line of `text`, cut at `lines`, given the byte range of each
+/// run of Jinja in it, and the runs on one line each line holds.
+fn classify(
+    text: &str,
+    lines: &[Range<usize>],
+    regions: impl Iterator<Item = Range<usize>>,
+) -> (Vec<Kind>, Vec<Vec<Range<usize>>>) {
+    let line_of = |offset: usize| lines.partition_point(|line| line.start <= offset) - 1;
+    let mut kinds = vec![Kind::Plain; lines.len()];
+    let mut inline: Vec<Vec<Range<usize>>> = vec![Vec::new(); lines.len()];
+    for region in regions {
+        let (first, last) = (line_of(region.start), line_of(region.end - 1));
+        if first == last {
+            inline[first].push(region);
+            continue;
+        }
+        if kinds[first] == Kind::Plain {
+            let before = &text[lines[first].start..region.start];
+            kinds[first] = if is_container_prefix(before) {
+                Kind::Whole
+            } else {
+                Kind::Tail(region.start)
+            };
+        }
+        for kind in &mut kinds[first + 1..=last] {
+            *kind = Kind::Continued;
+        }
+    }
+    for (index, kind) in kinds.iter_mut().enumerate() {
+        if *kind != Kind::Plain || inline[index].is_empty() {
+            continue;
+        }
+        let mut around = String::new();
+        let mut at = lines[index].start;
+        for region in &inline[index] {
+            around.push_str(&text[at..region.start]);
+            at = region.end;
+        }
+        around.push_str(&text[at..lines[index].end]);
+        if is_container_prefix(&around) {
+            *kind = Kind::Whole;
+        }
+    }
+    (kinds, inline)
+}
+
+/// Return whether `text`, the part of a line around its tags, is only spaces and quote markers.
+fn is_container_prefix(text: &str) -> bool {
+    text.trim_start_matches([' ', '>']).trim().is_empty()
+}
+
+/// What the mask does with a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// Its one-line tags stand in as words.
+    Plain,
+    /// Kept as written past its indentation and quote markers: it holds only tags, or opens a tag
+    /// spanning lines after them.
+    Whole,
+    /// Kept from the byte offset where a tag spanning lines opens, after prose.
+    Tail(usize),
+    /// Kept as written: a tag opened above runs on it.
+    Continued,
+}
+
+/// Return the byte range of each line of `text`, as `str::lines` cuts it, the line feed and a
+/// carriage return before it left out.
+fn line_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        ranges.push(start..start + content.len());
+        start += line.len();
+    }
+    if ranges.is_empty() {
+        ranges.push(0..0);
+    }
+    ranges
+}
+
+/// Return the front matter's YAML, when `text` opens on one, and the byte offset its body starts
+/// at, as MkDocs reads it: a `---` line first, up to the next `---` or `...` line.
+fn front_matter(text: &str) -> (Option<&str>, usize) {
+    let mut lines = text.split_inclusive('\n');
+    let is_rule = |line: &str| matches!(line.trim_end(), "---" | "...");
+    if lines.next().is_none_or(|line| line.trim_end() != "---") {
+        return (None, 0);
+    }
+    let opening = text.find('\n').map_or(text.len(), |end| end + 1);
+    let mut at = opening;
+    for line in lines {
+        if is_rule(line) {
+            return (Some(&text[opening..at]), at + line.len());
+        }
+        at += line.len();
+    }
+    (None, 0)
+}
+
+/// Return the byte range of each run of Jinja in `body`, whitespace around it left out. A tag the
+/// lexer rejects is an error, or text where `dialect` reads it as such.
+fn regions(body: &str, dialect: &Dialect) -> Result<Vec<Range<usize>>, Rejected> {
+    let mut regions = Vec::new();
+    let mut start = 0;
+    for _ in 0..MAX_UNREAD {
+        let run = lex(&body[start..], dialect);
+        regions.extend(
+            run.regions
+                .into_iter()
+                .map(|region| region.start + start..region.end + start),
+        );
+        let Some((past, rejected)) = run.rejected else {
+            break;
+        };
+        if dialect.unread == UnreadJinja::Refuse {
+            return Err(rejected);
+        }
+        start += past;
+    }
+    Ok(regions)
+}
+
+/// What the lexer reads in a text, up to its end or to the first tag it rejects.
+struct Run {
+    /// The byte range of each run of Jinja.
+    regions: Vec<Range<usize>>,
+    /// The byte offset past the delimiter opening the tag rejected, and why it is.
+    rejected: Option<(usize, Rejected)>,
+}
+
+/// Return the runs of Jinja of `body`, whitespace around each left out: what lies between the
+/// lexer's template data, a comment included, and a `raw` block whole. A tag the text ends inside
+/// is rejected, which the lexer leaves to the parser.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "minijinja's lexer `Token`, read for the delimiters the check counts"
+)]
+fn lex(body: &str, dialect: &Dialect) -> Run {
+    let mut regions: Vec<Range<usize>> = Vec::new();
+    // Whether the template data read is the content of a `raw` block.
+    let mut raw = false;
+    let mut at = 0;
+    let gap = |start: usize, end: usize, raw: bool, regions: &mut Vec<Range<usize>>| {
+        let text = &body[start..end];
+        let trimmed = text.trim_start();
+        let start = start + text.len() - trimmed.len();
+        let end = start + trimmed.trim_end().len();
+        if start == end {
+            return false;
+        }
+        match regions.last_mut() {
+            Some(last) if raw => last.end = end,
+            _ => regions.push(start..end),
+        }
+        dialect.raw.is_match(&body[start..end])
+    };
+    // The offset the tag read opens at, while it is open, and the end of the last token.
+    let mut open: Option<usize> = None;
+    let mut last = 0;
+    let mut rejected = None;
+    for token in tokenize(body, false, dialect.syntax.clone()) {
+        let (token, span) = match token {
+            Ok(read) => read,
+            Err(error) => {
+                rejected = Some(Rejected {
+                    line: error.line(),
+                    message: error
+                        .detail()
+                        .map_or_else(|| error.to_string(), str::to_owned),
+                });
+                break;
+            }
+        };
+        last = span.end_offset as usize;
+        match token {
+            Token::TemplateData(_) => {
+                let (start, end) = (span.start_offset as usize, span.end_offset as usize);
+                raw = gap(at, start, raw, &mut regions);
+                if raw {
+                    regions
+                        .last_mut()
+                        .expect("a gap read as raw has pushed or extended a region")
+                        .end = end;
+                }
+                at = end;
+            }
+            Token::VariableStart | Token::BlockStart => {
+                open = Some(span.start_offset as usize);
+            }
+            Token::VariableEnd | Token::BlockEnd => open = None,
+            _ => {}
+        }
+    }
+    if rejected.is_none() {
+        rejected = open.map(|offset| Rejected {
+            line: Some(body[..offset].matches('\n').count() + 1),
+            message: "a tag never closed".to_owned(),
+        });
+    }
+    let rejected = rejected.map(|rejected| {
+        let (opening, past) = dialect.rejected_opening(body, open.unwrap_or(last));
+        gap(at, opening, raw, &mut regions);
+        (past, rejected)
+    });
+    if rejected.is_none() {
+        gap(at, body.len(), raw, &mut regions);
+    }
+    Run { regions, rejected }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flavor::Flavor;
+
+    fn tags(text: &str, dialect: &Dialect) -> Vec<String> {
+        regions(text, dialect)
+            .unwrap()
+            .into_iter()
+            .map(|region| text[region].to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_comment_a_raw_block_and_whitespace_control_are_regions() {
+        let text = "a {# note #} b {%- if x -%}\n c {% raw %} {{ d {% endraw %} e {{ f }}";
+        assert_eq!(
+            tags(text, &Dialect::default()),
+            [
+                "{# note #}",
+                "{%- if x -%}",
+                "{% raw %} {{ d {% endraw %}",
+                "{{ f }}"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tag_spanning_a_blank_line_is_one_region() {
+        let text = "a {{ m(\n\n  'x') }} b\n";
+        assert_eq!(tags(text, &Dialect::default()), ["{{ m(\n\n  'x') }}"]);
+    }
+
+    #[test]
+    fn a_tag_the_lexer_rejects_is_text_among_the_ones_it_reads() {
+        let dialect = Dialect {
+            unread: UnreadJinja::Text,
+            ..Dialect::default()
+        };
+        let read = |text: &str| tags(text, &dialect);
+        assert_eq!(
+            read("{{ a }}{# b #}{{ ? }} {{ c }} {#d} {% e %} {{ f("),
+            ["{{ a }}{# b #}", "{{ c }}", "{% e %}"]
+        );
+        assert_eq!(read("{# a #}{#b} {{c}}"), ["{# a #}", "{{c}}"]);
+        assert_eq!(read("a {#- b -#} {{ c("), ["{#- b -#}"]);
+        assert_eq!(read("é {{é {% raw %} {{ a }}"), ["{{ a }}"]);
+        assert_eq!(read(&"{{ ".repeat(MAX_UNREAD + 1)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_rejected_page_names_its_line_past_the_front_matter() {
+        let text = "---\ntitle: x\n---\n\nText {{ x\n";
+        let rejected = mask(text, Some(&Dialect::default())).unwrap_err();
+        assert_eq!(rejected.line, Some(5));
+    }
+
+    #[test]
+    fn masked_lines_keep_their_count_and_restore_whole() {
+        let text = "a {{ x }} b\n{% if y %}\nc {{ m(\n  z) }} d\n";
+        let masked = mask(text, Some(&Dialect::default())).unwrap();
+        assert_eq!(
+            masked.text,
+            "a \u{E000}\u{E001}\u{E001}\u{E001}\u{E001}\u{E001}\u{E001} b\n\
+             \u{E002}\nc \u{E002}\n  \u{E003}\n"
+        );
+        assert_eq!(masked.restore(&masked.text).unwrap(), text);
+    }
+
+    #[test]
+    fn the_mkdocs_config_sets_delimiters_and_rendering() {
+        let config = "theme:\n  icon: !!python/name:material.x\nsite_url: !ENV [URL, x]\n\
+                      plugins:\n  - search\n  - macros:\n      \
+                      j2_variable_start_string: '[['\n      j2_variable_end_string: ']]'\n      \
+                      render_by_default: false\n";
+        let dialect = Flavor::from_mkdocs(config).unwrap().jinja.unwrap();
+        assert!(!dialect.render_by_default);
+        assert_eq!(tags("a [[ x ]] {{ y }}", &dialect), ["[[ x ]]"]);
+        assert!(
+            Flavor::from_mkdocs("plugins:\n  - search\n")
+                .unwrap()
+                .jinja
+                .is_none()
+        );
+        assert!(
+            Flavor::from_mkdocs("plugins:\n  macros: {}\n")
+                .unwrap()
+                .jinja
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_front_matter_sets_whether_a_page_renders() {
+        let dialect = Dialect::default();
+        assert!(dialect.renders(None));
+        assert!(!dialect.renders(Some("render_macros: false\n")));
+        assert_eq!(front_matter("---\na: 1\n---\nb\n"), (Some("a: 1\n"), 13));
+    }
+}

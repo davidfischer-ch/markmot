@@ -1,0 +1,25 @@
+# Advisories: a vulnerability fails the check, and so does a yanked crate.
+[advisories]
+yanked = "deny"
+
+# Licences: exactly those the dependency tree uses.
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "MIT",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Unlicense",
+    "Zlib",
+]
+
+# Bans: two versions of one crate warn; a wildcard version requirement fails.
+[bans]
+wildcards = "deny"
+
+# Sources: crates.io alone.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,55 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+# TODO: the address of the public repository, the one place that holds it.
+repository = "https://example.org/markmot"
+# Until the first release: `cargo publish` refuses the crate.
+publish = false
+
+[workspace.dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+# Pinned: the render check compares the trees this release builds.
+comrak = { version = "=1.4.0", default-features = false }
+libc = "0.2.192"
+libtest-mimic = "0.8.2"
+# Pinned: `unstable_machinery`, the lexer, changes between releases.
+minijinja = { version = "=3.1.0", default-features = false, features = ["unstable_machinery"] }
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+similar = "3.3.0"
+toml = "1.2.3"
+unicode-width = "0.2.3"
+yaml-rust2 = "0.13.2"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+unsafe_code = "forbid"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+iter_over_hash_type = "warn"
+min_ident_chars = "warn"
+missing_docs_in_private_items = "warn"
+mod_module_files = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+unwrap_used = "warn"
+use_self = "warn"
+wildcard_enum_match_arm = "warn"
+# A panic is an `expect` stating its invariant, which a `# Panics` section would repeat.
+missing_panics_doc = "allow"
+
+[profile.dev]
+debug = "line-tables-only"

@@ -1,0 +1,7 @@
+# A test reports the line of a failed unwrap; an expect message there adds nothing.
+allow-unwrap-in-tests = true
+# Proper names written plain in the docs, which `clippy::doc_markdown` would put in backticks.
+doc-valid-idents = ["CommonMark", "GitHub", "GitLab", "MiniJinja", "MkDocs", ".."]
+disallowed-methods = [
+    { path = "std::fs::write", reason = "a page is replaced whole: `cli::replace`" },
+]

@@ -1,0 +1,14 @@
+site_name: x
+theme:
+  name: material
+  icon:
+    admonition:
+      note: !!python/name:material.extensions.emoji.twemoji
+site_url: !ENV [SITE_URL, "https://example.org/"]
+plugins:
+  - search
+  - macros:
+      j2_variable_start_string: "[["
+      j2_variable_end_string: "]]"
+      j2_block_start_string: "[%"
+      j2_block_end_string: "%]"

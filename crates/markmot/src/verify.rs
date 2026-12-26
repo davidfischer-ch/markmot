@@ -1,0 +1,884 @@
+//! The render check: the page before and after formatting parse to the same document under every
+//! renderer that reads it.
+//!
+//! Each text is parsed with `comrak` once per `Renderer` (CommonMark, GitHub, GitLab), and its tree
+//! reduced to a list of nodes normalized for what formatting may change and nothing else: a soft
+//! break reads as a space, a run of spaces in text as one, a list's marker character and the
+//! numbers of its items past the first are not read, nor a table cell's padding, and a raw HTML
+//! block's spaces collapse as a browser collapses them. The quoted value of an attribute, and any
+//! text while an element that keeps its spaces is open, compare as written. A list whose items each
+//! hold one paragraph may go from loose to tight, the blank lines between its items removed, and no
+//! other way. An admonition, a `pymdownx.details` body or a content tab whose extension the site
+//! enables, indented code to CommonMark, is lifted out first and compared as a document of its own,
+//! its title line as written. Jinja compares as the exact text of its tags and of the lines it
+//! spans.
+
+use std::error::Error;
+use std::fmt;
+use std::fmt::Write as _;
+use std::sync::LazyLock;
+
+use comrak::nodes::{AstNode, ListType, NodeValue};
+use comrak::{Arena, Options, parse_document};
+use regex::Regex;
+
+use crate::blocks::{ADMONITION, MAX_NESTING};
+use crate::flavor::Containers;
+use crate::jinja::{self, Dialect};
+use crate::refusal::Refusal;
+use crate::spaces::{Place, holds_comment};
+
+/// The longest excerpt of a node a difference quotes.
+const EXCERPT: usize = 80;
+
+/// The leading spaces and quote markers a line's block sits behind.
+static CONTAINER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[ >]*").expect("a valid pattern"));
+
+/// A renderer of Markdown a page may be shown with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renderer {
+    /// CommonMark, no extension.
+    CommonMark,
+    /// GitHub Flavored Markdown.
+    GitHub,
+    /// GitLab Flavored Markdown, as GitLab's `glfm_markdown` sets `comrak`.
+    GitLab,
+}
+
+impl Renderer {
+    /// Every renderer, in the order a difference is looked for.
+    pub(crate) const ALL: [Self; 3] = [Self::CommonMark, Self::GitHub, Self::GitLab];
+
+    /// Return the HTML this renderer makes of `text`, raw HTML left out.
+    #[must_use]
+    pub fn html(self, text: &str) -> String {
+        comrak::markdown_to_html(text, &self.options())
+    }
+
+    /// Return the `comrak` options that read a page as this renderer does.
+    pub(crate) fn options(self) -> Options<'static> {
+        let mut options = Options::default();
+        if self == Self::CommonMark {
+            return options;
+        }
+        let extension = &mut options.extension;
+        extension.table = true;
+        extension.strikethrough = true;
+        extension.autolink = true;
+        extension.tasklist = true;
+        extension.footnotes = true;
+        extension.alerts = true;
+        if self == Self::GitLab {
+            extension.multiline_block_quotes = true;
+            extension.math_dollars = true;
+            extension.math_dollars_block = true;
+            extension.math_code = true;
+            extension.front_matter_delimiter = Some("---".to_owned());
+            extension.description_lists = true;
+        }
+        options
+    }
+}
+
+impl fmt::Display for Renderer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::CommonMark => "CommonMark",
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+        })
+    }
+}
+
+/// Where two texts first read differently.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// The renderer, `None` for Jinja or an admonition's title, read alike by every one.
+    pub renderer: Option<Renderer>,
+    /// The line of the text before formatting.
+    pub line: usize,
+    /// The node read there.
+    pub node: String,
+}
+
+impl fmt::Display for Difference {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.renderer {
+            Some(renderer) => write!(formatter, "{renderer}: {}", self.node),
+            None => formatter.write_str(&self.node),
+        }
+    }
+}
+
+impl Error for Difference {}
+
+/// Return whether `before` and `after` render alike under every `Renderer`, their Jinja read in
+/// `dialect` and the containers `containers` reads lifted out; the first difference when they do
+/// not, or the first container past `MAX_NESTING`, which is not compared.
+pub(crate) fn compare(
+    before: &str,
+    after: &str,
+    dialect: Option<&Dialect>,
+    containers: Containers,
+) -> Result<(), Refusal> {
+    compare_jinja(before, after, dialect).map_err(Refusal::Render)?;
+    compare_texts(&Text::of(before), &Text::of(after), containers, 0)
+}
+
+/// Return whether the Jinja of `before` and `after` is the same text, tag for tag in page order.
+fn compare_jinja(before: &str, after: &str, dialect: Option<&Dialect>) -> Result<(), Difference> {
+    let masked = |text: &str| jinja::tags(text, dialect);
+    let (Some(before_pieces), after_pieces) = (masked(before), masked(after)) else {
+        return Ok(());
+    };
+    let after_pieces = after_pieces.unwrap_or_default();
+    if before_pieces == after_pieces {
+        return Ok(());
+    }
+    let index = before_pieces
+        .iter()
+        .zip(&after_pieces)
+        .position(|(left, right)| left != right)
+        .unwrap_or(before_pieces.len().min(after_pieces.len()));
+    let piece = before_pieces
+        .get(index)
+        .or(after_pieces.get(index))
+        .map_or("", String::as_str);
+    let line = before
+        .find(piece)
+        .map_or(1, |offset| before[..offset].matches('\n').count() + 1);
+    Err(Difference {
+        renderer: None,
+        line,
+        node: format!("Jinja `{}`", excerpt(piece)),
+    })
+}
+
+/// A text lifted from a page.
+#[derive(Clone, Debug)]
+struct Text {
+    /// Its lines.
+    lines: Vec<String>,
+    /// For each line, its line number in the page it was lifted from.
+    numbers: Vec<usize>,
+}
+
+impl Text {
+    /// Return the whole page `text`, each line numbered from 1. A carriage return ends a line, as
+    /// CommonMark reads it, the line feed after it included.
+    fn of(text: &str) -> Self {
+        let text = text.replace("\r\n", "\n");
+        let mut lines: Vec<String> = text.split(['\n', '\r']).map(str::to_owned).collect();
+        if lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        let numbers = (1..=lines.len()).collect();
+        Self { lines, numbers }
+    }
+
+    /// Return the line number in the page of line `line` of the text, counted from 1, past its end
+    /// the last line's.
+    fn number(&self, line: usize) -> usize {
+        let index = line
+            .saturating_sub(1)
+            .min(self.numbers.len().saturating_sub(1));
+        self.numbers.get(index).copied().unwrap_or(1)
+    }
+}
+
+/// An admonition lifted out of a text.
+struct Lifted {
+    /// Its title line.
+    title: String,
+    /// The line number of its title line in the page.
+    number: usize,
+    /// Its body.
+    body: Text,
+}
+
+/// Compare two texts, `depth` admonitions holding them: their admonitions lifted out, the rest
+/// under each renderer, then each pair of admonitions, title and body.
+fn compare_texts(
+    before: &Text,
+    after: &Text,
+    containers: Containers,
+    depth: usize,
+) -> Result<(), Refusal> {
+    let (outer_before, lifted_before) = lift(before, containers);
+    let (outer_after, lifted_after) = lift(after, containers);
+    for renderer in Renderer::ALL {
+        let options = renderer.options();
+        let tables = renderer != Renderer::CommonMark;
+        let (nodes_before, nodes_after) = (
+            nodes(&outer_before, &options, tables),
+            nodes(&outer_after, &options, tables),
+        );
+        if let Some((line, node)) = first_difference(&nodes_before, &nodes_after) {
+            return Err(Refusal::Render(Difference {
+                renderer: Some(renderer),
+                line: outer_before.number(line),
+                node,
+            }));
+        }
+    }
+    if depth == MAX_NESTING
+        && let Some(admonition) = lifted_before.first()
+    {
+        return Err(Refusal::Nesting {
+            line: admonition.number,
+        });
+    }
+    for (index, admonition) in lifted_before.iter().enumerate() {
+        let Some(other) = lifted_after.get(index) else {
+            break;
+        };
+        if admonition.title.trim() != other.title.trim() {
+            return Err(Refusal::Render(Difference {
+                renderer: None,
+                line: admonition.number,
+                node: format!("admonition title `{}`", excerpt(admonition.title.trim())),
+            }));
+        }
+        compare_texts(&admonition.body, &other.body, containers, depth + 1)?;
+    }
+    Ok(())
+}
+
+/// Return `text` with each admonition `containers` reads replaced by a line standing for it, and
+/// the admonitions, as Python-Markdown's `admonition`, `pymdownx.details` and `pymdownx.tabbed`
+/// read one at any depth: a title line behind its container's spaces and `>`, then the lines
+/// indented four spaces past them, blank lines between them included.
+fn lift(text: &Text, containers: Containers) -> (Text, Vec<Lifted>) {
+    let mut outer = Text {
+        lines: Vec::new(),
+        numbers: Vec::new(),
+    };
+    let mut lifted = Vec::new();
+    let lines = &text.lines;
+    let mut index = 0;
+    while index < lines.len() {
+        let line = &lines[index];
+        let prefix = CONTAINER.find(line).map_or("", |found| found.as_str());
+        let header = &line[prefix.len()..];
+        if !ADMONITION.is_match(header) || !containers.reads(header) {
+            outer.lines.push(line.clone());
+            outer.numbers.push(text.numbers[index]);
+            index += 1;
+            continue;
+        }
+        let indented = format!("{prefix}    ");
+        let is_blank = |line: &str| line.trim_end() == prefix.trim_end() || line.trim().is_empty();
+        let mut end = index + 1;
+        while end < lines.len() && (lines[end].starts_with(&indented) || is_blank(&lines[end])) {
+            end += 1;
+        }
+        while end > index + 1 && is_blank(&lines[end - 1]) {
+            end -= 1;
+        }
+        if end == index + 1 {
+            outer.lines.push(line.clone());
+            outer.numbers.push(text.numbers[index]);
+            index += 1;
+            continue;
+        }
+        let body = Text {
+            lines: lines[index + 1..end]
+                .iter()
+                .map(|line| line.get(indented.len()..).unwrap_or("").to_owned())
+                .collect(),
+            numbers: text.numbers[index + 1..end].to_vec(),
+        };
+        outer
+            .lines
+            .push(format!("{prefix}markmot-admonition-{}", lifted.len()));
+        outer.numbers.push(text.numbers[index]);
+        lifted.push(Lifted {
+            title: header.to_owned(),
+            number: text.numbers[index],
+            body,
+        });
+        index = end;
+    }
+    (outer, lifted)
+}
+
+/// Return the first node `before` and `after` differ at, its line in `before` and a description of
+/// it.
+fn first_difference(before: &[Node], after: &[Node]) -> Option<(usize, String)> {
+    let index = before
+        .iter()
+        .zip(after)
+        .position(|(left, right)| !left.reads_as(right));
+    let index = match index {
+        Some(index) => index,
+        None if before.len() == after.len() => return None,
+        None => before.len().min(after.len()),
+    };
+    let describe =
+        |node: Option<&Node>| node.map_or("nothing".to_owned(), |node| excerpt(&node.text));
+    let line = before
+        .get(index)
+        .or(before.last())
+        .map_or(1, |node| node.line);
+    Some((
+        line,
+        format!(
+            "`{}` becomes `{}`",
+            describe(before.get(index)),
+            describe(after.get(index))
+        ),
+    ))
+}
+
+/// Return `text` on one line, cut to `EXCERPT` characters.
+fn excerpt(text: &str) -> String {
+    let text = text.replace('\n', " ");
+    if text.chars().count() <= EXCERPT {
+        return text;
+    }
+    text.chars().take(EXCERPT).collect::<String>() + "…"
+}
+
+/// One node of a normalized document.
+#[derive(Debug)]
+struct Node {
+    /// Its line in the text parsed.
+    line: usize,
+    /// What it reads as.
+    text: String,
+    /// For a list whose items each hold one paragraph, whether it is tight, which `text` leaves
+    /// out.
+    tight: Option<bool>,
+}
+
+impl Node {
+    /// Return whether the node, before formatting, reads as `after`: the same text, and a list of
+    /// single paragraphs tight before still tight after.
+    fn reads_as(&self, after: &Self) -> bool {
+        self.text == after.text && !(self.tight == Some(true) && after.tight == Some(false))
+    }
+}
+
+/// Return the nodes of `text` parsed with `options`, in document order, normalized; without
+/// `tables`, the parser reads none, and a line of text that holds a `|` compares as table rows do.
+fn nodes(text: &Text, options: &Options, tables: bool) -> Vec<Node> {
+    let arena = Arena::new();
+    let mut source = text.lines.join("\n");
+    source.push('\n');
+    let root = parse_document(&arena, &source, options);
+    let mut nodes = Vec::new();
+    // The blocks still to visit, last first, and for a block whose children are visited, its line
+    // and the node count before them, which an "end of block" node closes.
+    let mut stack: Vec<Visit> = root.reverse_children().map(Visit::Enter).collect();
+    let mut place = Place::default();
+    while let Some(visit) = stack.pop() {
+        match visit {
+            Visit::Enter(node) => {
+                if let Some(line) = block(node, tables, &mut place, &mut nodes) {
+                    stack.push(Visit::Close {
+                        line,
+                        start: nodes.len(),
+                        elements: place.depth(),
+                    });
+                    stack.extend(node.reverse_children().map(Visit::Enter));
+                }
+            }
+            Visit::Close {
+                line,
+                start,
+                elements,
+            } => {
+                place.leave(elements);
+                if nodes.len() > start {
+                    nodes.push(Node {
+                        line,
+                        text: "end of block".to_owned(),
+                        tight: None,
+                    });
+                }
+            }
+        }
+    }
+    nodes
+}
+
+/// A step of the walk over a document's blocks, which a page nested deep cannot overflow.
+enum Visit<'a> {
+    /// A block to read, its children pushed after it.
+    Enter(&'a AstNode<'a>),
+    /// The end of a block whose children were read.
+    Close {
+        /// Its line.
+        line: usize,
+        /// The node count before them.
+        start: usize,
+        /// The count of HTML elements open before them.
+        elements: usize,
+    },
+}
+
+/// Push the normalized node of a block, the raw HTML above it read up to `place`, and return its
+/// line when the blocks it holds are read.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "comrak's `NodeValue`, read for the few nodes the check compares"
+)]
+fn block<'a>(
+    node: &'a AstNode<'a>,
+    tables: bool,
+    place: &mut Place,
+    nodes: &mut Vec<Node>,
+) -> Option<usize> {
+    let data = node.data();
+    let line = data.sourcepos.start.line;
+    let mut tight = None;
+    let text = match &data.value {
+        NodeValue::FrontMatter(text) => format!("front matter {}", text.trim_end()),
+        NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) => "quote".to_owned(),
+        NodeValue::List(list) => {
+            let kind = match list.list_type {
+                ListType::Bullet => "bullet list".to_owned(),
+                ListType::Ordered => format!("ordered list from {}", list.start),
+            };
+            if single_paragraphs(node) {
+                tight = Some(list.tight);
+                format!("{kind} of single paragraphs")
+            } else {
+                format!("{kind}, tight {}", list.tight)
+            }
+        }
+        NodeValue::Item(_) => "item".to_owned(),
+        NodeValue::TaskItem(task) => format!("task item, checked {}", task.symbol.is_some()),
+        NodeValue::DescriptionList => "description list".to_owned(),
+        NodeValue::DescriptionItem(_) => "description item".to_owned(),
+        NodeValue::DescriptionTerm => "description term".to_owned(),
+        NodeValue::DescriptionDetails => "description details".to_owned(),
+        NodeValue::CodeBlock(code) => format!("code `{}` {:?}", code.info, code.literal),
+        NodeValue::HtmlBlock(html) => format!("html {}", html_text(&html.literal, place)),
+        NodeValue::Paragraph => format!("paragraph {}", inline(node, tables, place)),
+        NodeValue::Heading(heading) => {
+            format!("heading {} {}", heading.level, inline(node, tables, place))
+        }
+        NodeValue::ThematicBreak(_) => "thematic break".to_owned(),
+        NodeValue::FootnoteDefinition(footnote) => format!("footnote [^{}]", footnote.name),
+        NodeValue::Table(table) => format!("table {:?}", table.alignments),
+        NodeValue::TableRow(row) => format!("row, header {}", row.header),
+        NodeValue::TableCell => format!("cell {}", inline(node, tables, place)),
+        NodeValue::Alert(alert) => format!("alert {:?} {:?}", alert.alert_type, alert.title),
+        NodeValue::MathBlock(math) => format!("math block {:?}", math.literal),
+        other => format!("{other:?}"),
+    };
+    let leaf = matches!(
+        data.value,
+        NodeValue::Paragraph | NodeValue::Heading(_) | NodeValue::TableCell
+    );
+    drop(data);
+    nodes.push(Node { line, text, tight });
+    (!leaf).then_some(line)
+}
+
+/// Return whether each item of `list` holds one paragraph and nothing else, which a blank line
+/// between them renders as a paragraph and no blank line as text.
+fn single_paragraphs<'a>(list: &'a AstNode<'a>) -> bool {
+    list.children().all(|item| {
+        let mut blocks = item.children();
+        blocks
+            .next()
+            .is_some_and(|block| matches!(block.data().value, NodeValue::Paragraph))
+            && blocks.next().is_none()
+    })
+}
+
+/// Return the inline content of a block as one line: text with its spaces collapsed, a soft break
+/// read as a space, each other inline node marked with what it holds that renders. Without
+/// `tables`, each line holding a `|` compares as a table row: its pipes read as spaces, a
+/// separator row's runs of dashes as one. The raw HTML above it is read up to `place`: text in an
+/// element that keeps its spaces shows each of them.
+fn inline<'a>(node: &'a AstNode<'a>, tables: bool, place: &mut Place) -> String {
+    let mut text = String::new();
+    // The nodes still to read, last first, `None` closing the mark of the one whose children were
+    // read: a line nested deep cannot overflow the walk.
+    let mut stack: Vec<Option<&AstNode>> = node.reverse_children().map(Some).collect();
+    while let Some(step) = stack.pop() {
+        match step {
+            Some(node) if push_inline(node, place, &mut text) => {
+                stack.push(None);
+                stack.extend(node.reverse_children().map(Some));
+            }
+            Some(_) => {}
+            None => text.push('⟩'),
+        }
+    }
+    if !tables {
+        text = text
+            .split(LINE)
+            .map(|line| {
+                if line.contains('|') {
+                    separator_columns(&line.replace('|', " "))
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    let text = text.replace(LINE, " ");
+    let mut collapsed = String::new();
+    push_spaces_collapsed(&mut collapsed, &text);
+    collapsed.trim_matches(' ').to_owned()
+}
+
+/// What a soft break stands as until `inline` has read each line.
+const LINE: char = '\u{E010}';
+/// What a line break that shows stands as: in an element that keeps its spaces, or after a comment
+/// in math.
+const KEPT_LINE: char = '⏎';
+
+/// Push the normalized text of the inline `node` onto `text`, each node but text and a soft break
+/// marked between `⟨` and `⟩`, and read its raw HTML on from `place`. Return whether its children
+/// come next, its mark left open.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "comrak's `NodeValue`, read for the few nodes the check compares"
+)]
+fn push_inline<'a>(node: &'a AstNode<'a>, place: &mut Place, text: &mut String) -> bool {
+    match &node.data().value {
+        NodeValue::Text(written) if place.keeps_spaces() => text.push_str(&literal(written)),
+        NodeValue::SoftBreak if place.keeps_spaces() => text.push(KEPT_LINE),
+        NodeValue::Text(written) => text.push_str(written),
+        NodeValue::SoftBreak => text.push(LINE),
+        NodeValue::LineBreak => text.push_str("⟨br⟩"),
+        NodeValue::Code(code) => {
+            let _ = write!(text, "⟨code {}⟩", literal(&code.literal));
+        }
+        NodeValue::HtmlInline(html) => {
+            let _ = write!(text, "⟨html {}⟩", literal(&tag_text(html)));
+            place.read(html);
+            place.end_markup();
+        }
+        NodeValue::Math(math) => {
+            let mut collapsed = String::new();
+            for line in math.literal.split_inclusive('\n') {
+                push_spaces_collapsed(&mut collapsed, line);
+                if line.ends_with('\n') && holds_comment(line) {
+                    collapsed.push(KEPT_LINE);
+                }
+            }
+            let _ = write!(text, "⟨math {} {}⟩", math.display_math, literal(&collapsed));
+        }
+        NodeValue::FootnoteReference(footnote) => {
+            let _ = write!(text, "⟨footnote {}⟩", footnote.name);
+        }
+        NodeValue::Link(link) => {
+            let (url, title) = (literal(&link.url), literal(&link.title));
+            let _ = write!(text, "⟨link {url} {title} ");
+            return true;
+        }
+        NodeValue::Image(link) => {
+            let (url, title) = (literal(&link.url), literal(&link.title));
+            let _ = write!(text, "⟨image {url} {title} ");
+            return true;
+        }
+        other => {
+            let name = format!("{other:?}");
+            let name = name.split(['(', ' ', '{']).next().unwrap_or("");
+            let _ = write!(text, "⟨{name} ");
+            return true;
+        }
+    }
+    false
+}
+
+/// Return `line`, its pipes read as spaces, with each run of dashes as one when it is a table's
+/// separator row: the padding the formatter gives a table, read where no table extension reads one.
+fn separator_columns(line: &str) -> String {
+    if !line.contains('-')
+        || !line
+            .chars()
+            .all(|character| matches!(character, ':' | '-' | ' '))
+    {
+        return line.to_owned();
+    }
+    let mut columns = String::new();
+    for character in line.chars() {
+        if !(character == '-' && columns.ends_with('-')) {
+            columns.push(character);
+        }
+    }
+    columns
+}
+
+/// Return a literal an inline node holds, quoted, each of its spaces shown as `␣`: the spaces
+/// `inline` collapses leave it as written.
+fn literal(text: &str) -> String {
+    format!("{text:?}").replace(' ', "␣")
+}
+
+/// Push `literal` onto `text`, each run of ASCII whitespace as one space.
+fn push_spaces_collapsed(text: &mut String, literal: &str) {
+    for character in literal.chars() {
+        if character.is_ascii_whitespace() {
+            if !text.ends_with(' ') {
+                text.push(' ');
+            }
+        } else {
+            text.push(character);
+        }
+    }
+}
+
+/// Return an inline HTML tag or comment as a browser reads its spaces: each run one space, but in
+/// the quoted value of an attribute.
+fn tag_text(html: &str) -> String {
+    let comment = html.starts_with("<!--");
+    let mut text = String::new();
+    let mut quote = None;
+    for character in html.chars() {
+        let space = character.is_ascii_whitespace() && quote.is_none();
+        if !(space && text.ends_with(' ')) {
+            text.push(if space { ' ' } else { character });
+        }
+        if quote == Some(character) {
+            quote = None;
+        } else if quote.is_none() && !comment && matches!(character, '"' | '\'') {
+            quote = Some(character);
+        }
+    }
+    text
+}
+
+/// Return a raw HTML block's text as a browser reads its spaces on from `place`: each run
+/// collapsed, but in the quoted value of an attribute and in an element that keeps them.
+fn html_text(literal: &str, place: &mut Place) -> String {
+    let mut text = String::new();
+    place.pieces(literal, |piece, shown| {
+        if shown {
+            text.push_str(piece);
+        } else {
+            push_spaces_collapsed(&mut text, piece);
+        }
+    });
+    place.end_markup();
+    text.trim_matches(' ').to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn same(before: &str, after: &str) -> bool {
+        compare(before, after, Some(&Dialect::default()), Containers::ALL).is_ok()
+    }
+
+    /// Return where `before` and `after` first read differently.
+    fn difference(before: &str, after: &str) -> Difference {
+        match compare(before, after, None, Containers::ALL) {
+            Err(Refusal::Render(difference)) => difference,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_line_break_in_a_tag_reads_as_a_space_but_in_a_value() {
+        assert!(same("a <b\nid=\"c\"> d</b>\n", "a <b id=\"c\"> d</b>\n"));
+        assert!(same("a <!-- b\nc --> d\n", "a <!-- b c --> d\n"));
+        assert!(!same("a <b id=\"c\nd\"></b>\n", "a <b id=\"c d\"></b>\n"));
+    }
+
+    #[test]
+    fn a_soft_break_reads_as_a_space() {
+        assert!(same("a b\nc d\n", "a\nb c d\n"));
+    }
+
+    #[test]
+    fn a_run_of_spaces_reads_as_one() {
+        assert!(same("a  b   c\n", "a b c\n"));
+    }
+
+    #[test]
+    fn the_marker_character_and_the_later_numbers_are_free() {
+        assert!(same("- a\n- b\n", "* a\n* b\n"));
+        assert!(same("1. a\n1. b\n", "1. a\n2. b\n"));
+    }
+
+    #[test]
+    fn the_first_number_of_a_list_is_kept() {
+        assert!(!same("1. a\n2. b\n", "3. a\n4. b\n"));
+    }
+
+    #[test]
+    fn a_table_cell_padding_is_free() {
+        assert!(same(
+            "| a | b |\n|---|---|\n| long | c |\n",
+            "| a    | b |\n|------|---|\n| long | c |\n"
+        ));
+    }
+
+    #[test]
+    fn a_dropped_word_is_caught() {
+        let difference = difference("a b c\n", "a c\n");
+        assert_eq!(difference.renderer, Some(Renderer::CommonMark));
+        assert_eq!(difference.line, 1);
+    }
+
+    #[test]
+    fn a_split_code_span_is_caught() {
+        assert!(!same("a `b c` d\n", "a `b` `c` d\n"));
+    }
+
+    #[test]
+    fn a_code_span_across_lines_joined_is_the_same() {
+        assert!(same("a `b\nc` d\n", "a `b c` d\n"));
+    }
+
+    #[test]
+    fn an_item_leaving_its_list_is_caught() {
+        assert!(!same("* a\n* b\n\nc\n", "* a\n\nb\n\nc\n"));
+        assert!(!same("* a\n\n    b\n", "* a\n\nb\n"));
+    }
+
+    #[test]
+    fn a_fence_content_touched_is_caught() {
+        assert!(!same("```\na  b\n```\n", "```\na b\n```\n"));
+        assert!(!same("```\na\n```\n", "```text\na\n```\n"));
+    }
+
+    #[test]
+    fn a_paragraph_joined_to_a_list_is_caught() {
+        assert!(!same("a\n* b\n", "a * b\n"));
+        assert!(!same("text\n\n* b\n", "text * b\n"));
+    }
+
+    #[test]
+    fn a_loose_list_of_single_paragraphs_may_turn_tight() {
+        assert!(same("* a\n\n* b\n", "* a\n* b\n"));
+        assert!(same("1. a\n\n2. b\n", "1. a\n2. b\n"));
+        assert!(same("* a\n    * b\n\n    * c\n", "* a\n    * b\n    * c\n"));
+    }
+
+    #[test]
+    fn a_tight_list_of_single_paragraphs_made_loose_is_caught() {
+        assert!(!same("* a\n* b\n", "* a\n\n* b\n"));
+    }
+
+    #[test]
+    fn a_loose_list_with_an_item_of_two_blocks_made_tight_is_caught() {
+        assert!(!same("* a\n\n* b\n    * c\n", "* a\n* b\n    * c\n"));
+        assert!(!same(
+            "* a\n\n* b\n  ```\n  c\n  ```\n",
+            "* a\n* b\n  ```\n  c\n  ```\n"
+        ));
+    }
+
+    #[test]
+    fn a_list_of_single_paragraphs_keeps_its_items() {
+        assert!(!same("* a\n\n* b\n", "* a\nb\n"));
+        assert!(!same("* a\n\n* b\n", "* a\n* b\n* c\n"));
+    }
+
+    #[test]
+    fn a_link_destination_is_kept() {
+        assert!(!same(
+            "[a](https://example.org/a)\n",
+            "[a](https://example.org/b)\n"
+        ));
+    }
+
+    #[test]
+    fn a_word_opening_a_block_on_a_new_line_is_caught() {
+        assert!(!same("a b - c\n", "a b\n- c\n"));
+        assert!(!same("a b # c\n", "a b\n# c\n"));
+        assert!(!same("a b === c\n", "a b\n===\n"));
+    }
+
+    #[test]
+    fn an_admonition_body_is_compared_as_a_document() {
+        let before = "!!! note \"Title\"\n\n    a b\n    c\n";
+        assert!(same(before, "!!! note \"Title\"\n\n    a b c\n"));
+        assert!(!same(before, "!!! note \"Title\"\n\n    a c\n"));
+        assert!(!same(before, "!!! note \"Other\"\n\n    a b c\n"));
+    }
+
+    #[test]
+    fn a_nested_admonition_is_lifted_in_turn() {
+        let before = "??? tip\n\n    !!! note\n\n        a\n        b\n";
+        assert!(same(before, "??? tip\n\n    !!! note\n\n        a b\n"));
+        assert!(!same(
+            before,
+            "??? tip\n\n    !!! note\n\n        a\n\n        b\n"
+        ));
+    }
+
+    #[test]
+    fn a_content_tab_is_lifted_and_compared_as_an_admonition() {
+        let before = "=== \"A\"\n    a\n    b\n=== \"B\"\n    c\n";
+        assert!(same(before, "=== \"A\"\n    a b\n=== \"B\"\n    c\n"));
+        assert!(!same(before, "=== \"A\" a b === \"B\" c\n"));
+        assert!(!same(before, "=== \"A\"\n    a b\n=== \"C\"\n    c\n"));
+    }
+
+    #[test]
+    fn a_jinja_tag_compares_as_its_exact_text() {
+        assert!(same("a {{ x }}\nb\n", "a {{ x }} b\n"));
+        assert!(!same("a {{ x  }} b\n", "a {{ x }} b\n"));
+    }
+
+    #[test]
+    fn an_html_block_compares_its_spaces_collapsed_but_in_pre() {
+        assert!(same("<div>\na b\nc\n</div>\n", "<div>\na b c\n</div>\n"));
+        assert!(!same("<pre>\na\nb\n</pre>\n", "<pre>\na b\n</pre>\n"));
+    }
+
+    #[test]
+    fn a_quoted_value_of_an_html_block_compares_as_written() {
+        let before = "<div\n  title=\"a\nb\">\nc\n</div>\n";
+        assert!(same(before, "<div title=\"a\nb\">\nc\n</div>\n"));
+        assert!(!same(before, "<div\n  title=\"a b\">\nc\n</div>\n"));
+    }
+
+    #[test]
+    fn text_compares_as_written_while_an_element_keeping_its_spaces_is_open() {
+        assert!(!same("Out: <pre>a  b</pre>\n", "Out: <pre>a b</pre>\n"));
+        assert!(!same("Out: <pre>a\nb</pre>\n", "Out: <pre>a b</pre>\n"));
+        assert!(!same(
+            "Out: <PRE>a\n\nb  c\n\nd</PRE>\n",
+            "Out: <PRE>a\n\nb c\n\nd</PRE>\n"
+        ));
+        assert!(!same(
+            "* <div><pre>\n\n    a  b\n",
+            "* <div><pre>\n\n    a b\n"
+        ));
+        assert!(same("<pre>a</pre> b  c\nd\n", "<pre>a</pre> b c\nd\n"));
+        assert!(same(
+            "Out: <pre>a</pre> b  c\nd\n",
+            "Out: <pre>a</pre> b c d\n"
+        ));
+        assert!(same("Out: `<pre>` a  b\n", "Out: `<pre>` a b\n"));
+        assert!(same("> a <pre>\n\nb  c\n", "> a <pre>\n\nb c\n"));
+    }
+
+    #[test]
+    fn a_comment_in_math_keeps_its_line_break() {
+        assert!(!same("a $$x % b\ny$$ c\n", "a $$x % b y$$ c\n"));
+        assert!(same("a $$x \\% b\ny$$ c\n", "a $$x \\% b y$$ c\n"));
+    }
+
+    #[test]
+    fn inline_math_keeps_its_content_and_a_hard_break_stays() {
+        assert!(!same("a $x + y$ b\n", "a $x + z$ b\n"));
+        assert!(!same("a  \nb\n", "a b\n"));
+    }
+
+    #[test]
+    fn an_alert_marker_joined_to_its_text_is_caught() {
+        assert!(!same("> [!NOTE]\n> a\n", "> [!NOTE] a\n"));
+    }
+
+    #[test]
+    fn the_difference_names_the_renderer_and_the_line() {
+        let difference = difference("a\n\n* [ ] b\n", "a\n\n* [  ] b\n");
+        assert_eq!(difference.renderer, Some(Renderer::GitHub));
+        assert_eq!(difference.line, 3);
+    }
+}
