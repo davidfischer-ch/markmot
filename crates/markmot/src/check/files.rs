@@ -10,9 +10,9 @@ use regex::Regex;
 use super::Report;
 use super::anchors::decoded;
 use super::catalog::Id;
-use super::look_alike;
 use super::page::{Link, LinkKind, Page};
 use super::repository::{Closest, Files, Look, Repository, is_plain};
+use super::{folders, look_alike};
 use crate::flavor::Site;
 use crate::paths::{inside, is_page, joined, parts, split, upward};
 
@@ -201,7 +201,7 @@ impl<'a> Origin<'a> {
             "index" | "README" => folder.to_owned(),
             _ => joined(folder, stem).unwrap_or_default(),
         };
-        let front = page.source.front_matter;
+        let front = page.source.front > 0;
         let readme = !front && stem.to_ascii_lowercase().starts_with("readme");
         let shown_by = if readme && folder.is_empty() {
             ShownBy::Readme
@@ -363,7 +363,8 @@ pub(super) fn check<F: Files>(
 ) {
     let runs = |id: Id| report.checks.runs(id, page.flavor);
     let anchors = runs(Id::LinkAnchor);
-    if !(runs(Id::LinkFile) || anchors) || is_elsewhere(path) {
+    let others = runs(Id::LinkFile) || runs(Id::FolderLink);
+    if !(others || anchors) || is_elsewhere(path) {
         return;
     }
     let site = page.flavor.site.as_ref();
@@ -399,6 +400,7 @@ pub(super) fn check<F: Files>(
         }
         match look(&candidates, page, around) {
             Found::Files(found) => {
+                folders::link(link, path, &found, report);
                 // Another generator may insert a text in a page, or make anchors of its own.
                 let told = page.flavor.site.is_some() || origin.shown_by != ShownBy::Generator;
                 if anchors && told && link.kind != LinkKind::Image {

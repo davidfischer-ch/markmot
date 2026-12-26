@@ -1,0 +1,3 @@
+[check]
+enable = ["section-empty"]
+disable = ["one-title"]

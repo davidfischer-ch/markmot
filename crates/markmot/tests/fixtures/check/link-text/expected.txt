@@ -1,0 +1,6 @@
+input.md:3:18: link-text: the text "here" does not show where the link leads; fix: write the name of the page it leads to
+input.md:3:52: link-text: the text "click here" does not show where the link leads; fix: write the name of the page it leads to
+input.md:5:1: link-text: the text "read more" does not show where the link leads; fix: write the name of the page it leads to
+input.md:5:56: link-text: the text "this link" does not show where the link leads; fix: write the name of the page it leads to
+input.md:7:3: link-text: the text "link" does not show where the link leads; fix: write the name of the page it leads to
+input.md:11:3: link-text: the text "here" does not show where the link leads; fix: write the name of the page it leads to

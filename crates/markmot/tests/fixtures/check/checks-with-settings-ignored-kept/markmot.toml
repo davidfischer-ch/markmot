@@ -1,0 +1,11 @@
+[check]
+disable = ["MD061"]
+
+[check.html-element]
+allow = []
+
+[check.word-forbidden]
+words = ["simply"]
+
+[check.name-spelling]
+names = ["GitHub"]

@@ -7,6 +7,7 @@ use regex::{Match, Regex};
 use super::Report;
 use super::catalog::Id;
 use super::page::Page;
+use super::words::is_spaceless;
 
 /// What a wrong encoding leaves: the replacement character, UTF-8 read as Windows-1252, or a
 /// control character, but for the one that hides code.
@@ -18,6 +19,33 @@ static BROKEN: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The characters Windows-1252 gives the bytes 0x80 to 0x9F, a space for a byte it leaves out.
 const WINDOWS_1252: &str = "€ ‚ƒ„…†‡ˆ‰Š‹Œ Ž  ‘’“”•–—˜™š›œ žŸ";
+/// The characters that nobody sees, and the name of each.
+const INVISIBLE: [(char, &str); 18] = [
+    ('\u{ad}', "a soft hyphen"),
+    ('\u{61c}', "a direction mark"),
+    ('\u{200b}', "a zero width space"),
+    ('\u{200c}', "a zero width non-joiner"),
+    ('\u{200d}', "a zero width joiner"),
+    ('\u{200e}', "a direction mark"),
+    ('\u{200f}', "a direction mark"),
+    ('\u{202a}', "a direction mark"),
+    ('\u{202b}', "a direction mark"),
+    ('\u{202c}', "a direction mark"),
+    ('\u{202d}', "a direction mark"),
+    ('\u{202e}', "a direction mark"),
+    ('\u{2060}', "a word joiner"),
+    ('\u{2066}', "a direction mark"),
+    ('\u{2067}', "a direction mark"),
+    ('\u{2068}', "a direction mark"),
+    ('\u{2069}', "a direction mark"),
+    ('\u{feff}', "a byte order mark"),
+];
+/// The invisible characters read at most beside one, for the characters that a reader sees.
+const BESIDE: usize = 4;
+/// The letters a page has at least for the share of its bold to be counted.
+const BOLD_FROM: usize = 300;
+/// The share of these letters, in percent, that may be in bold.
+const BOLD_SHARE: usize = 25;
 /// The characters a fix quotes at most of the page.
 const QUOTED: usize = 60;
 
@@ -30,6 +58,130 @@ pub(super) fn check(page: &Page, report: &mut Report) {
             emphasis(page, offset, line, mark, report);
         }
     }
+    invisible(page, report);
+    bold(page, report);
+}
+
+/// Check that no line holds a character that nobody sees, but for those that an emoji or a script
+/// needs: the first of each line is reported.
+fn invisible(page: &Page, report: &mut Report) {
+    if !report.checks.runs(Id::InvisibleCharacters, page.flavor) {
+        return;
+    }
+    for range in &page.source.lines {
+        let line = &page.visible[range.clone()];
+        if line.is_ascii() {
+            continue;
+        }
+        let turned = line.chars().any(is_right_to_left);
+        let found = line.char_indices().find_map(|(at, character)| {
+            let (_, name) = INVISIBLE.iter().find(|(known, _)| *known == character)?;
+            let needed = is_needed(line, at, character, turned);
+            (!needed).then_some((at, character, name))
+        });
+        let Some((at, character, name)) = found else {
+            continue;
+        };
+        report.add(
+            Id::InvisibleCharacters,
+            range.start + at,
+            format!(
+                "nobody sees the character that is here: U+{:04X}, {name}",
+                u32::from(character)
+            ),
+            format!(
+                "delete it, or write &#x{:X}; if the page needs it",
+                u32::from(character)
+            ),
+        );
+    }
+}
+
+/// Return whether nobody sees `character`.
+pub(super) fn is_invisible(character: char) -> bool {
+    INVISIBLE.iter().any(|(known, _)| *known == character)
+}
+
+/// Return whether the page needs `character`, an invisible one at `at` in `line`: `turned` when the
+/// line holds a text read from right to left.
+fn is_needed(line: &str, at: usize, character: char, turned: bool) -> bool {
+    let is_seen = |character: &char| !is_invisible(*character);
+    let before = line[..at].chars().rev().take(BESIDE).find(is_seen);
+    let after = line[at..].chars().take(BESIDE).find(is_seen);
+    let beside = || before.into_iter().chain(after);
+    let joins = beside().any(is_joining);
+    match character {
+        '\u{200c}' | '\u{200d}' if joins => true,
+        // An emoji is a picture, a color of skin or a sign made one by U+FE0F.
+        '\u{200d}' => before.is_some_and(is_picture) && after.is_some_and(is_picture),
+        // It shows where a line may end in a language without spaces, and parts the marks of a bold
+        // text from the next word. `@name` calls nobody with one.
+        '\u{200b}' | '\u{200c}' | '\u{2060}' => {
+            joins || beside().any(is_spaceless) || matches!(before, Some('@' | '#'))
+        }
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+            turned
+        }
+        _ => false,
+    }
+}
+
+/// Return whether `character` is of a script whose letters change when they join, or which writes
+/// no space between its words.
+fn is_joining(character: char) -> bool {
+    is_right_to_left(character)
+        || matches!(character, '\u{900}'..='\u{109f}' | '\u{1780}'..='\u{18af}'
+            | '\u{1950}'..='\u{1cff}' | '\u{a840}'..='\u{abff}' | '\u{11000}'..='\u{11fff}')
+}
+
+/// Return whether `character` is of a script read from right to left.
+fn is_right_to_left(character: char) -> bool {
+    matches!(character, '\u{590}'..='\u{60b}' | '\u{60d}'..='\u{61b}' | '\u{61d}'..='\u{8ff}'
+        | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}' | '\u{10800}'..='\u{10fff}'
+        | '\u{1e800}'..='\u{1efff}')
+}
+
+/// Return whether `character` is an emoji, or what follows one.
+fn is_picture(character: char) -> bool {
+    matches!(character, '\u{fe0f}' | '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+}
+
+/// Check that the page has not too much bold.
+fn bold(page: &Page, report: &mut Report) {
+    if !report.checks.runs(Id::BoldAmount, page.flavor) {
+        return;
+    }
+    let (mut letters, mut bold) = (0_usize, 0_usize);
+    // Where the texts in bold read so far end: one may be in another.
+    let mut bolds = page.bolds.iter().peekable();
+    let mut end = 0;
+    for paragraph in &page.paragraphs {
+        for (at, character) in page.words[paragraph.span.clone()].char_indices() {
+            if !character.is_alphanumeric() {
+                continue;
+            }
+            let at = paragraph.span.start + at;
+            while let Some(next) = bolds.next_if(|next| next.start <= at) {
+                end = end.max(next.end);
+            }
+            letters += 1;
+            bold += usize::from(at < end);
+        }
+    }
+    // The share is shown in whole numbers: it must be over the limit when shown.
+    if letters < BOLD_FROM || bold * 100 / letters <= BOLD_SHARE {
+        return;
+    }
+    let first = page.bolds.first().expect("a letter of the page is in bold");
+    report.add(
+        Id::BoldAmount,
+        first.start,
+        format!(
+            "{} % of the text of the page is in bold",
+            bold * 100 / letters
+        ),
+        "keep the bold for the few words that a reader must not miss",
+    );
 }
 
 /// Check that no merge conflict is left. One in raw HTML may be an example.

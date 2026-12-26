@@ -1,0 +1,6 @@
+input.md:1:7: html-element: the HTML element <u> is not allowed in the settings; fix: write it in Markdown, or between backticks if the reader should see the tag
+input.md:3:17: html-element: the HTML element <kbd> is not allowed in the settings; fix: write it in Markdown, or between backticks if the reader should see the tag
+input.md:3:46: html-element: the HTML element <name> is not allowed in the settings; fix: write it in Markdown, or between backticks if the reader should see the tag
+input.md:8:1: html-element: the HTML element <center> is not allowed in the settings; fix: write it in Markdown, or between backticks if the reader should see the tag
+input.md:12:1: html-element: the HTML element <TabItem> is not allowed in the settings; fix: write it in Markdown, or between backticks if the reader should see the tag
+input.md:14:6: html-element: the HTML element <sub> is not allowed in the settings; fix: write it in Markdown, or between backticks if the reader should see the tag

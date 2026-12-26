@@ -45,6 +45,7 @@ pub(super) fn check(page: &Page, report: &mut Report) {
     tables(page, report);
     table_headers(page, report);
     footnotes(page, report);
+    elements(page, report);
     for code in &page.codes {
         if code.node.fenced && code.node.info.trim().is_empty() {
             let fence = fence_of(code);
@@ -344,6 +345,25 @@ fn footnotes(page: &Page, report: &mut Report) {
                 page.source.lines[index].start + label.start(),
                 format!("the footnote {} has no text", label.as_str()),
                 "write its text after the colon, or delete the footnote and what refers to it",
+            );
+        }
+    }
+}
+
+/// Check that raw HTML has no element but those the settings allow.
+fn elements(page: &Page, report: &mut Report) {
+    let checks = report.checks;
+    let Some(allowed) = &checks.settings.elements else {
+        return;
+    };
+    for element in &page.elements {
+        let name = &element.name;
+        if !allowed.contains(&name.to_ascii_lowercase()) {
+            report.add(
+                Id::HtmlElement,
+                element.offset,
+                format!("the HTML element <{name}> is not allowed in the settings"),
+                "write it in Markdown, or between backticks if the reader should see the tag",
             );
         }
     }

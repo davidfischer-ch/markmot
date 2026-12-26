@@ -111,6 +111,9 @@ A case of `markmot check` is a folder in `crates/markmot/tests/fixtures/check/`:
 | `expected.txt` | What markmot should print, empty when nothing is wrong |
 | `enable.txt`   | The checks that are off by default, one on each line   |
 | `mkdocs.yml`   | Only if the case needs one                             |
+| `markmot.toml` | The settings of a check that needs some                |
+
+A `markmot.toml` replaces `enable.txt`: the test then runs the command.
 
 A case that needs several files is a folder in `crates/markmot/tests/fixtures/repository/`.
 It is a small repository: the test checks all its pages and its `mkdocs.yml`. `expected.txt` holds

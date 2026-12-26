@@ -13,6 +13,8 @@ use std::panic::{self, AssertUnwindSafe};
 use clap::{Parser, Subcommand};
 
 use crate::refusal::panic_message;
+#[cfg(test)]
+pub(crate) use config::checks_in;
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 mod attributes;

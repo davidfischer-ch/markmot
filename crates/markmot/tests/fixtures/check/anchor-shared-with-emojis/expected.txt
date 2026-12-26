@@ -1,0 +1,1 @@
+input.md:5:3: anchor-shared: #-news leads to the heading on line 7, and this entry stands for the one on line 11; fix: write #-news-1

@@ -1,0 +1,8 @@
+input.md:5:11: heading-punctuation: the heading ends with :; fix: delete the :
+input.md:13:12: heading-punctuation: the heading ends with ,; fix: delete the ,
+input.md:17:12: heading-punctuation: the heading ends with .; fix: delete the .
+input.md:21:15: heading-punctuation: the heading ends with :; fix: delete the :
+input.md:26:24: heading-punctuation: the heading ends with .; fix: delete the .
+input.md:28:25: heading-punctuation: the heading ends with .; fix: delete the .
+input.md:30:24: heading-punctuation: the heading ends with .; fix: delete the .
+input.md:34:6: heading-punctuation: the heading ends with 。; fix: delete the 。

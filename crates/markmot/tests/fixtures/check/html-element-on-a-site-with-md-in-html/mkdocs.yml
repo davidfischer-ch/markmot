@@ -1,0 +1,4 @@
+site_name: The boat
+
+markdown_extensions:
+  - md_in_html

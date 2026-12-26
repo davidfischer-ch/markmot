@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::catalog::{Check, Id};
+use super::source::Source;
 
 /// What to do about a comment that names no known check.
 const NAME_ONE: &str = "write a name that markmot explain lists, such as \
@@ -73,18 +74,60 @@ impl Ignored {
 
 /// The checks the comments read last leave out of the next block.
 #[derive(Default)]
-pub(super) struct Pending(Vec<Id>);
+pub(super) struct Pending {
+    /// The checks.
+    checks: Vec<Id>,
+    /// The index of the line under the last of these comments.
+    below: usize,
+}
 
 impl Pending {
-    /// Read a block of the page on the lines `lines`, the raw HTML `html` at `offset` if it is one:
-    /// give it the comments above it, unless it holds comments alone, and read its own.
+    /// Give the comments read last to the definitions of links under them, up to a blank line, when
+    /// there are some above the line of index `next`: these are no block of the page.
+    pub(super) fn give_to_definitions(
+        &mut self,
+        source: &Source,
+        next: usize,
+        ignored: &mut Ignored,
+    ) {
+        if self.checks.is_empty() {
+            return;
+        }
+        let holds_text = |line: &usize| {
+            let text = &source.text[source.lines[*line].clone()];
+            !text.trim_matches([' ', '\t', '>']).is_empty()
+        };
+        let Some(first) = (self.below..next).find(holds_text) else {
+            return;
+        };
+        let start = source.lines[first].start;
+        let defined = source
+            .defined
+            .partition_point(|defined| defined.offset < start);
+        let defined = source.defined.get(defined).filter(|defined| {
+            defined.offset < source.lines[first].end && !defined.label.starts_with('^')
+        });
+        if defined.is_none() {
+            return;
+        }
+        let last = (first..source.lines.len()).take_while(holds_text).last();
+        for id in self.checks.drain(..) {
+            let lines = first..=last.unwrap_or(first);
+            ignored.lines.entry(id).or_default().push(lines);
+        }
+    }
+
+    /// Read a block of the page `source` on the lines `lines`, the raw HTML `html` at `offset` if
+    /// it is one: give it the comments above it, unless it holds comments alone, and read its own.
     pub(super) fn read(
         &mut self,
+        source: &Source,
         html: Option<&str>,
         offset: usize,
         lines: RangeInclusive<usize>,
         ignored: &mut Ignored,
     ) {
+        self.give_to_definitions(source, *lines.start(), ignored);
         let comments: Vec<_> = html
             .filter(|html| html.contains("markmot-ignore"))
             .map(|html| COMMENT.captures_iter(html).collect())
@@ -93,9 +136,12 @@ impl Pending {
             html.starts_with("<!--") && ANY_COMMENT.replace_all(html, "").trim().is_empty()
         });
         if !alone {
-            for id in self.0.drain(..) {
+            for id in self.checks.drain(..) {
                 ignored.lines.entry(id).or_default().push(lines.clone());
             }
+        }
+        if !comments.is_empty() {
+            self.below = lines.end() + 1;
         }
         for comment in comments {
             let whole = comment.get(0).expect("group 0 is the whole match");
@@ -130,7 +176,7 @@ impl Pending {
                     Some(check) if page => {
                         ignored.everywhere.insert(check.id);
                     }
-                    Some(check) => self.0.push(check.id),
+                    Some(check) => self.checks.push(check.id),
                     None => ignored.wrong.push(Wrong {
                         offset,
                         message: format!("no check is named {name}"),

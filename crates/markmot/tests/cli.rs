@@ -1068,6 +1068,87 @@ fn a_wrong_name_of_a_check_is_an_error_of_the_settings_file() {
     assert_eq!(fmt(&[], &page).status.code(), Some(0));
 }
 
+#[test]
+fn a_wrong_setting_of_a_check_is_an_error_with_its_line() {
+    let root = folder("check-wrong-values");
+    file(&root, "a.md", FORMATTED);
+    for (tables, expected) in [
+        (
+            "[check]\nenable = [\"word-forbidden\"]",
+            "markmot.toml:2: word-forbidden needs settings; markmot explain word-forbidden shows \
+             them",
+        ),
+        (
+            "[check.html-element]\nallow = [\n  \"br\",\n  \"<b>\",\n]",
+            "markmot.toml:4: \"<b>\" is no name of an element; write it alone, such as \"br\"",
+        ),
+        (
+            "[check.page-headings.paths]\n\"docs\" = [\"Prices\"]",
+            "markmot.toml:2: \"Prices\" is no heading; write it with its #, such as \"## Prices\"",
+        ),
+        (
+            "[check.page-headings.paths]\n\"../docs\" = [\"# Prices\"]",
+            "markmot.toml:2: \"../docs\" is no path from the folder of the settings; write one \
+             such as \"docs/guide\", with / and without ..",
+        ),
+        (
+            "[check.page-headings.paths]\n\"docs/\" = [\"# A\"]\n\"docs\" = [\"# B\"]",
+            "markmot.toml:3: the headings of \"docs\" are already set; write them once",
+        ),
+        (
+            "[check.page-headings]\n\"docs\" = [\"# A\"]",
+            "markmot.toml:2: unknown field",
+        ),
+        (
+            "[check.name-spelling]\nnames = [\"\"]",
+            "markmot.toml:2: \"\" is no word",
+        ),
+        (
+            "[check.word-forbidden]\nwords = [\"--\"]",
+            "markmot.toml:2: \"--\" is no word",
+        ),
+        (
+            "[check.folder-link]\nfolders = [\"docs\"]",
+            "markmot.toml:2: folders needs two folders or more",
+        ),
+        ("[check.folder-link]\n", "markmot.toml:1: missing field"),
+        (
+            "[check.name-spelling]\nname = []",
+            "markmot.toml:2: unknown field",
+        ),
+    ] {
+        file(&root, "markmot.toml", &format!("{tables}\n"));
+        let output = check(&["a.md"], &root);
+        assert_eq!(output.status.code(), Some(2), "{tables}");
+        let errors = stderr(&output);
+        assert!(errors.contains(expected), "{tables}: {errors}");
+    }
+}
+
+/// The tables have the same names in the two files, and paths start from the folder of the file.
+#[test]
+fn a_pyproject_gives_its_settings_to_a_check() {
+    let root = folder("check-pyproject");
+    let settings = "[tool.markmot.check.page-headings.paths]\n\"docs\" = [\"## Prices\"]\n\n\
+                    [tool.markmot.check.word-forbidden]\nwords = [\"simply\"]\n";
+    file(&root, "site/pyproject.toml", settings);
+    file(&root, "site/docs/a.md", "# A\n\nSimply go.\n");
+    file(&root, "docs/a.md", "# A\n\nSimply go.\n");
+    let output = check(&["."], &root);
+    let found = stdout(&output);
+    let names: Vec<&str> = found
+        .lines()
+        .map(|line| line.split("; ").next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "./site/docs/a.md:1:1: page-headings: the page has no heading \"## Prices\"",
+            "./site/docs/a.md:3:1: word-forbidden: \"simply\" is forbidden in the settings",
+        ]
+    );
+}
+
 /// A page of the site is checked as MkDocs shows it, and the `README.md` beside it as GitHub does.
 #[test]
 fn a_page_is_checked_as_its_site_shows_it() {
@@ -1300,7 +1381,11 @@ fn explain_lists_the_checks_or_describes_one() {
     };
     let list = stdout(&explain(&[]));
     assert!(
-        list.contains("\nimage-description  MD045  on      An image has no description\n"),
+        list.contains("\nimage-description     MD045  on        An image has no description\n"),
+        "{list}"
+    );
+    assert!(
+        list.contains("\nword-forbidden        MD061  settings  "),
         "{list}"
     );
     let one = explain(&["image-description"]);
@@ -1315,6 +1400,11 @@ fn explain_lists_the_checks_or_describes_one() {
         "{text}"
     );
     assert_eq!(stdout(&explain(&["md045"])), text);
+    let text = stdout(&explain(&["folder-link"]));
+    let settings = "It runs once markmot.toml has its settings.";
+    let example = "The settings of this example, in markmot.toml:\n\n    [check.folder-link]\n    \
+                   folders = [\"docs\", \"internal\"]\n\nWith the mistake:\n";
+    assert!(text.contains(settings) && text.contains(example), "{text}");
     let unknown = explain(&["none"]);
     assert_eq!(unknown.status.code(), Some(2));
     assert!(stderr(&unknown).contains("no check is named none"));
@@ -1683,6 +1773,24 @@ fn hook_reports_the_broken_links_of_the_page_only() {
         errors.contains("#none") && !errors.contains(TO_CREATE),
         "{errors}"
     );
+}
+
+#[test]
+fn hook_reports_what_a_check_with_settings_finds() {
+    let root = folder("hook-settings");
+    let settings = "[check.page-headings.paths]\n\"docs\" = [\"## Prices\"]\n\n\
+                    [check.name-spelling]\nnames = [\"GitHub\"]\n";
+    file(&root, "markmot.toml", settings);
+    let page = file(&root, "docs/a.md", "# On Github\n");
+    let output = hook(&root, &claude(&root, &page));
+    assert_eq!(output.status.code(), Some(2));
+    let errors = stderr(&output);
+    for expected in [
+        "page-headings: the page has no heading \"## Prices\"",
+        "name-spelling: GitHub is written Github here",
+    ] {
+        assert!(errors.contains(expected), "{errors}");
+    }
 }
 
 /// The agent does not read of a missing file that is not among the mistakes shown.

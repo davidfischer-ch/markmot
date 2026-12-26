@@ -1,0 +1,1 @@
+input.md:5:1: bold-amount: 33 % of the text of the page is in bold; fix: keep the bold for the few words that a reader must not miss

@@ -1,0 +1,12 @@
+input.md:1:3: name-spelling: GitHub is written Github here; fix: write GitHub, or put it between backticks if it is code
+input.md:3:16: name-spelling: GitHub is written github here; fix: write GitHub, or put it between backticks if it is code
+input.md:3:35: name-spelling: GitHub Actions is written Github actions here; fix: write GitHub Actions, or put it between backticks if it is code
+input.md:3:57: name-spelling: Node.js is written node.js here; fix: write Node.js, or put it between backticks if it is code
+input.md:5:7: name-spelling: GitHub is written Github here; fix: write GitHub, or put it between backticks if it is code
+input.md:5:45: name-spelling: iOS is written IOS here; fix: write iOS, or put it between backticks if it is code
+input.md:7:10: name-spelling: GitHub is written github here; fix: write GitHub, or put it between backticks if it is code
+input.md:9:16: name-spelling: GitHub is written Github here; fix: write GitHub, or put it between backticks if it is code
+input.md:13:3: name-spelling: GitHub is written GITHUB here; fix: write GitHub, or put it between backticks if it is code
+input.md:15:7: name-spelling: GitHub is written github here; fix: write GitHub, or put it between backticks if it is code
+input.md:15:28: name-spelling: Île d'Or is written île d’or here; fix: write Île d'Or, or put it between backticks if it is code
+input.md:17:2: name-spelling: GitHub is written github here; fix: write GitHub, or put it between backticks if it is code

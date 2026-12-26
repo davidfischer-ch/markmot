@@ -1,0 +1,4 @@
+[check.page-headings.paths]
+"recipes" = ["# Recipe", "## Ingredients", "## Steps"]
+"recipes/drafts" = []
+"README.md" = ["## Licence"]

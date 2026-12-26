@@ -7,19 +7,23 @@ use std::error::Error;
 use std::fmt;
 #[cfg(feature = "cli")]
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
 
 pub use catalog::{ByDefault, CHECKS, Check};
 pub use repository::{Files, Repository};
+pub use settings::WrongSetting;
 
 use crate::Flavor;
 use catalog::{COUNT, Id};
 use page::Page;
+use settings::Settings;
 
 mod anchors;
 mod blocks;
 mod catalog;
 mod contents;
 mod files;
+mod folders;
 mod headings;
 mod ignore;
 mod links;
@@ -27,8 +31,11 @@ mod look_alike;
 mod nav;
 mod page;
 mod repository;
+mod settings;
 mod source;
 mod text;
+mod unused;
+mod words;
 
 /// A mistake found in a page.
 ///
@@ -75,14 +82,26 @@ impl fmt::Display for Finding {
 /// assert_eq!(found[0].check.name, "code-language");
 /// # Ok::<(), markmot::UnknownCheck>(())
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checks {
     /// Whether each check runs, `None` for one left as it is by default.
     chosen: [Option<bool>; COUNT],
+    /// The settings of the checks that need some.
+    settings: Arc<Settings>,
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Self {
+            chosen: [None; COUNT],
+            settings: Arc::default(),
+        }
+    }
 }
 
 impl Checks {
-    /// Return the checks with the one `name` names, by its name or its code, turned on.
+    /// Return the checks with the one `name` names, by its name or its code, turned on. One that
+    /// needs settings finds nothing without them: see [`ByDefault::WithSettings`].
     ///
     /// # Errors
     ///
@@ -109,11 +128,18 @@ impl Checks {
 
     /// Return whether the check `id` runs on a page read in `flavor`.
     fn runs(&self, id: Id, flavor: &Flavor) -> bool {
-        self.chosen[id as usize].unwrap_or_else(|| match id.check().by_default {
-            ByDefault::On => true,
+        let chosen = self.chosen[id as usize].unwrap_or_else(|| match id.check().by_default {
+            ByDefault::On | ByDefault::WithSettings => true,
             ByDefault::Off => false,
             ByDefault::OnMkDocs => flavor.site.as_ref().is_some_and(|site| !site.magiclink),
-        })
+        });
+        chosen && self.settings.has(id)
+    }
+
+    /// Return whether `check` has the settings it needs, `true` for one that needs none.
+    #[cfg(feature = "cli")]
+    pub(crate) fn has_settings_of(&self, check: &Check) -> bool {
+        self.settings.has(check.id)
     }
 }
 
@@ -184,8 +210,10 @@ fn findings(
     headings::check(&page, &mut report);
     links::check(&page, &mut report);
     look_alike::check(&page, &mut report);
+    words::check(&page, &mut report);
     if report.reads_whole_page() {
         contents::check(&page, &mut report);
+        unused::check(&page, &mut report);
     }
     around(&page, &mut report);
     text::check(&page, &mut report);
@@ -289,8 +317,9 @@ mod tests {
     impl Files for Timetable {
         fn names(&mut self, folder: &str) -> Option<Vec<String>> {
             let names: &[&str] = match folder {
-                "" => &["docs", "mkdocs.yml"],
+                "" => &["docs", "internal", "mkdocs.yml"],
                 "docs" => &["index.md", "timetable.md"],
+                "internal" => &["prices.md"],
                 _ => return None,
             };
             Some(names.iter().map(|&name| name.to_owned()).collect())
@@ -308,7 +337,12 @@ mod tests {
     /// Return the names of the checks that find something in `text`, a page of a MkDocs site or its
     /// `mkdocs.yml`, every check on.
     fn found(text: &str) -> Vec<&'static str> {
-        let checks = CHECKS.iter().fold(Checks::default(), |checks, check| {
+        found_with(&Checks::default(), text)
+    }
+
+    /// Return what `found` does, `checks` holding the settings.
+    fn found_with(checks: &Checks, text: &str) -> Vec<&'static str> {
+        let checks = CHECKS.iter().fold(checks.clone(), |checks, check| {
             checks.enable(check.name).unwrap()
         });
         let flavor = Flavor::from_mkdocs("markdown_extensions: [md_in_html]\n").unwrap();
@@ -330,9 +364,26 @@ mod tests {
 
     #[test]
     fn each_check_finds_its_bad_example_and_nothing_in_the_good_one() {
-        for check in CHECKS {
+        for check in CHECKS.iter().filter(|check| check.settings.is_none()) {
             assert!(found(check.bad).contains(&check.name), "{}", check.name);
             assert!(!found(check.good).contains(&check.name), "{}", check.name);
+        }
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn each_check_with_settings_finds_its_bad_example_once_it_has_them() {
+        for check in CHECKS {
+            let needs = check.by_default == ByDefault::WithSettings;
+            assert_eq!(check.settings.is_some(), needs, "{}", check.name);
+            let Some(settings) = check.settings else {
+                continue;
+            };
+            let checks = crate::cli::checks_in(settings);
+            let finds = |checks: &Checks, text| found_with(checks, text).contains(&check.name);
+            assert!(finds(&checks, check.bad), "{}", check.name);
+            assert!(!finds(&checks, check.good), "{}", check.name);
+            assert!(!finds(&Checks::default(), check.bad), "{}", check.name);
         }
     }
 

@@ -1,0 +1,6 @@
+input.md:3:3: contents-outdated: this table of contents does not have the heading "The type Vec<T>" of line 9; fix: add an entry [The type `Vec<T>`](#the-type-vect)
+input.md:17:3: contents-outdated: this table of contents does not have the heading "__init__" of line 23; fix: add an entry [`__init__`](#__init__)
+input.md:31:3: contents-outdated: this table of contents does not have the heading "🎉 News" of line 37; fix: add an entry [🎉 News](#-news)
+input.md:45:3: contents-outdated: this table of contents does not have the heading "A link" of line 51; fix: add an entry that links to #a-link
+input.md:59:3: contents-outdated: this table of contents does not have the heading "The old boat" of line 65; fix: add an entry [The *old* boat](#old)
+input.md:87:3: contents-outdated: this table of contents does not have the heading "Prices" of line 93; fix: add an entry that links to #prices

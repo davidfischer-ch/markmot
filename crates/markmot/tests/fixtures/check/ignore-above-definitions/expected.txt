@@ -1,0 +1,5 @@
+input.md:11:1: definition-unused: nothing in the page uses the label [refunds]; fix: delete this definition, or write the link that needs it
+input.md:20:3: definition-unused: nothing in the page uses the label [luggage]; fix: delete this definition, or write the link that needs it
+input.md:26:5: image-description: the image has no description; fix: write between the brackets what it shows
+input.md:28:1: definition-unused: nothing in the page uses the footnote [^sunday]; fix: write [^sunday] in the text it is about, or delete the footnote
+input.md:38:1: image-description: the image has no description; fix: write between the brackets what it shows

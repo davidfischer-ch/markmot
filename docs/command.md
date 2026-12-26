@@ -90,6 +90,7 @@ These are errors:
 * an unknown key;
 * a value of the wrong type;
 * the name of a check that does not exist;
+* a value that [a check](check.md#checks-that-need-settings) does not take;
 * a symbolic link to a file that does not exist;
 * a file outside the repository, reached through a symbolic link or `INHERIT`.
 

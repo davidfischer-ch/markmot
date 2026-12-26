@@ -43,8 +43,8 @@ pub(super) struct Source {
     pub(super) typed: String,
     /// The byte range of each line, its line feed left out.
     pub(super) lines: Vec<Range<usize>>,
-    /// Whether it has a front matter.
-    pub(super) front_matter: bool,
+    /// Where its front matter ends, 0 without one.
+    pub(super) front: usize,
     /// Whether its front matter gives a title.
     pub(super) titled: bool,
     /// The start of each line that may bring in blocks written elsewhere, in order: Jinja alone on
@@ -57,6 +57,17 @@ pub(super) struct Source {
     pub(super) definitions: HashMap<String, Option<String>>,
     /// The label of each footnote definition, as `label` returns it.
     pub(super) footnotes: HashSet<String>,
+    /// The start of each line that reads as one of these definitions, in order: one in code or in a
+    /// paragraph is none.
+    pub(super) defined: Vec<Defined>,
+}
+
+/// A line that reads as the definition of a link or of a footnote.
+pub(super) struct Defined {
+    /// Where its label starts, at the bracket.
+    pub(super) offset: usize,
+    /// Its label, as `label` returns it, with the `^` of a footnote.
+    pub(super) label: String,
 }
 
 impl Source {
@@ -100,6 +111,14 @@ impl Source {
             .filter(|&line| !is_within(&fences, line))
             .collect();
         let (definitions, footnotes) = definitions(&typed, &text_lines);
+        let defined = text_lines.iter().filter_map(|&line| {
+            let name = DEFINITION.captures(typed[line])?.get(1)?;
+            Some(Defined {
+                offset: lines[line].start + name.start() - 1,
+                label: label(name.as_str()),
+            })
+        });
+        let defined = defined.collect();
         let conflicts = conflicts(&typed, &text_lines);
         let mut bytes = read.clone().into_bytes();
         for conflict in &conflicts {
@@ -111,13 +130,23 @@ impl Source {
             text: into_text(bytes),
             typed: text,
             lines,
-            front_matter: front > 0,
+            front,
             titled,
             injected,
             conflicts,
             definitions,
             footnotes,
+            defined,
         }
+    }
+
+    /// Return whether `defined` is the definition of a link that leads somewhere:
+    /// `[//]: # (a note)` and `[comment]: <> (a note)` are comments, and a label with a sentence
+    /// after it is a text.
+    pub(super) fn leads(&self, defined: &Defined) -> bool {
+        let address = self.definitions.get(&defined.label);
+        let address = address.and_then(Option::as_deref);
+        address.is_some_and(|address| !matches!(address, "" | "#"))
     }
 
     /// Return the index of the line holding the byte at `offset`.

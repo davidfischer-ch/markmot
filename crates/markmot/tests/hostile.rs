@@ -29,6 +29,10 @@ const PIECES: &[&str] = &[
     "</textarea>", "<textarea>", "% ", "{{ a }}", "[a][b]", "(a)[b.md]", "[a](#b)", "[^a]:",
     "<!-- markmot-ignore one-title -->\n", "<<<<<<< a\n", ">>>>>>> b\n", "** a **", "\u{fffd}", "\0",
     "\r", "```sh\n", "| a |\n", "<a href=\"b\">", "</a>", "<code>", "</code>", "Ã©", "\u{1a}",
+    "\u{200b}", "\u{200d}", "\u{ad}", "Word", "[here](a)", "* [a](#a)\n* [b](#b)\n* [c](#c)\n",
+    "漢字", "\"", "’", "[a]:", "**a**", "<u>", "::: a.b", "İ", "\u{301}",
+    "<?a ", "?>", "<![CDATA[", "]]>", "[//]: # (a)\n", "<!-- omit in toc -->\n",
+    "<!-- markmot-ignore definition-unused -->\n",
 ];
 
 /// Return the next number of a sequence from `state`, by xorshift.
@@ -48,11 +52,18 @@ fn pick<'a, T>(items: &'a [T], state: &mut u64) -> &'a T {
 /// How many times a page checked for its speed holds the same thing.
 const REPEATS: usize = 10_000;
 
-/// Return every check.
+/// Return every check, those that need settings with some.
 fn every_check() -> Checks {
-    CHECKS.iter().fold(Checks::default(), |checks, check| {
-        checks.enable(check.name).unwrap()
-    })
+    let checks = Checks::default()
+        .allow_elements(&["br"])
+        .and_then(|checks| checks.require_headings(".", &["# a", "## Word"]))
+        .and_then(|checks| checks.spell_names(&["Word", "WORDS here", "A"]))
+        .and_then(|checks| checks.forbid_words(&["a b", "word", "é"]))
+        .and_then(|checks| checks.keep_apart(&["docs", "other"]))
+        .unwrap();
+    CHECKS
+        .iter()
+        .fold(checks, |checks, check| checks.enable(check.name).unwrap())
 }
 
 /// Return settings the next numbers pick.
@@ -368,6 +379,22 @@ fn ends_quickly(name: &str, text: String) {
     assert_eq!(panicked, Ok(false), "{name}");
 }
 
+/// The time is about 1 s, and more than a minute when each name is looked for at each place.
+#[test]
+fn many_names_to_spell_are_looked_for_quickly() {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let names: Vec<String> = (0..300).map(|name| format!("The harbour {name}")).collect();
+        let checks = Checks::default()
+            .spell_names(&names)
+            .and_then(|checks| checks.forbid_words(&names))
+            .unwrap();
+        let text = "the harbours, the tickets.\n\n".repeat(33_000);
+        let _ = sender.send(check(&text, &checks, &Flavor::default()).len());
+    });
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(10)), Ok(0));
+}
+
 #[test]
 fn a_long_list_ends_quickly() {
     ends_quickly("one list", "* a\n".repeat(100_000));
@@ -483,6 +510,16 @@ fn a_page_of_one_mistake_many_times_is_checked_quickly() {
         "**",
         "\u{fffd}",
         "Ã©",
+        "\u{200b}",
+        "\u{200b}a",
+        "*word* ",
+        "a      ",
+        "<u>",
+        "Word a, ",
+        "[here](a) ",
+        "« word » ",
+        "[a](b.md \"word\") ",
+        "{word} ",
     ] {
         is_checked_quickly(piece, piece.repeat(REPEATS));
         is_checked_quickly(piece, format!("{piece}\n\n").repeat(REPEATS));
@@ -521,6 +558,15 @@ fn a_page_of_one_block_many_times_is_checked_quickly() {
         "{{ a }}\n\n# b\n\n",
         "**a**\n\n",
         "{: #a }\n",
+        "# Word Word a\n\nword word word a\n\n",
+        "# [a](b)\n\n",
+        "# **a**.\n\n",
+        "* [a](#a)\n* [b](#b)\n* [c](#c)\n\n---\n\n",
+        "[a](#a)\n[b](#b)\n\n## a\n\n## b\n\n## c\n\n",
+        "[a]: b\n\na[^a]\n\n[^a]: b\n\n",
+        "<!-- [a] -->\n\n    [a]\n\n",
+        "**word\nword**\n\n",
+        "<!--[a]",
     ] {
         is_checked_quickly(block, block.repeat(REPEATS));
     }

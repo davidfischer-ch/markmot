@@ -1,0 +1,1 @@
+input.md:3:5: word-forbidden: "白名单" is forbidden in the settings; fix: write the sentence without it

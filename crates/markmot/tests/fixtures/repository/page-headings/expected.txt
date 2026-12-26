@@ -1,0 +1,5 @@
+./README.md:1:1: page-headings: the page has no heading "## Licence"; fix: add this heading to the page, and write its section
+./recipes/bread.md:3:1: page-headings: "## Steps" must be below "## Ingredients"; fix: move this section below "## Ingredients"
+./recipes/salad.md:1:1: page-headings: the page has no heading "## Steps"; fix: add this heading below "## Ingredients", and write its section
+./recipes/soup.md:3:1: heading-level: a heading of level 3 follows a heading of level 1; fix: start it with ##, or add the missing heading above it
+./recipes/soup.md:3:1: page-headings: this heading has level 3, and must be "## Ingredients"; fix: write ## Ingredients

@@ -69,7 +69,8 @@ pub(super) struct Anchors {
     unsure: bool,
     /// Whether the site makes anchors in a way of its own: only letters and digits compare.
     own: bool,
-    /// Whether an anchor in capitals is another one: MkDocs distinguishes them, and GitHub does not.
+    /// Whether an anchor in capitals is another one: MkDocs distinguishes them, and GitHub does
+    /// not.
     case: bool,
     /// The offsets of the headings with no anchor of their own, by the anchor to write for the
     /// first of them.
@@ -118,7 +119,7 @@ impl Anchors {
             anchors.unsure |= heading.text.contains(char::from(HIDDEN));
             let mut made = Vec::new();
             for text in [&heading.text, &heading.described] {
-                made.extend(anchors.made_of(&ATTRIBUTES.replace(text, "")));
+                made.extend(anchors.made_of(without_attributes(text)));
                 made.extend(anchors.made_of(text));
             }
             made.sort_unstable();
@@ -176,12 +177,31 @@ impl Anchors {
 
     /// Return the anchor to write for `heading`, as long as no other one has its text.
     fn right(&self, heading: &Heading) -> String {
-        let shown = ATTRIBUTES.replace(&heading.text, "");
+        let shown = without_attributes(&heading.text);
         if self.case {
-            on_mkdocs(&SHORT_NAME.replace_all(&shown, ""), &mut false)
+            on_mkdocs(&SHORT_NAME.replace_all(shown, ""), &mut false)
         } else {
-            on_github(&shown)
+            shown_by_github(shown)
         }
+    }
+
+    /// Return the anchor that a link to `heading`, one of the page, writes; `None` when it cannot
+    /// be told, or when the heading has none.
+    pub(super) fn own(&self, heading: &Heading) -> Option<String> {
+        if self.unsure || heading.text.contains(char::from(HIDDEN)) {
+            return None;
+        }
+        // An attribute list may set it.
+        let set = ATTRIBUTES.find(&heading.text).and_then(|list| {
+            let mut words = list.as_str().split([' ', '{', '}', ':']);
+            words.find_map(|word| word.strip_prefix('#'))
+        });
+        if let Some(set) = set {
+            return Some(set.to_owned());
+        }
+        let own = self.repeated(heading).map(|repeated| repeated.own);
+        let own = own.unwrap_or_else(|| self.right(heading));
+        (!letters(&own).is_empty()).then_some(own)
     }
 
     /// Return the anchors of `heading`, one of the page, when an earlier heading has the same text;
@@ -192,8 +212,8 @@ impl Anchors {
         let number = shared.binary_search(&heading.offset).ok()?;
         let separator = if self.case { '_' } else { '-' };
         let own = format!("{anchor}{separator}{number}");
-        let taken = self.set.contains(&anchor)
-            || self.known.contains(&own)
+        let taken = self.set.contains(&settled(&anchor))
+            || self.known.contains(&settled(&own))
             || unnumbered(&anchor) != anchor;
         if self.unsure || self.own || number == 0 || taken {
             return None;
@@ -271,7 +291,7 @@ impl Anchors {
     /// Return the anchor of a heading whose letters are those of `anchor`.
     pub(super) fn closest(&self, anchor: &str) -> Option<&str> {
         let closest = self.letters.get(&letters(&decoded(anchor)))?;
-        (!closest.is_empty()).then_some(closest.as_str())
+        (!letters(closest).is_empty()).then_some(closest.as_str())
     }
 }
 
@@ -287,9 +307,22 @@ fn unnumbered(anchor: &str) -> &str {
     }
 }
 
-/// Return the anchor GitHub makes of a heading of text `text`.
+/// Return the text of a heading without the attribute list it ends on.
+pub(super) fn without_attributes(text: &str) -> &str {
+    let end = ATTRIBUTES
+        .find(text)
+        .map_or(text.len(), |list| list.start());
+    &text[..end]
+}
+
+/// Return the anchor GitHub makes of a heading of text `text`. That of `🎉 News` is `-news`.
+fn shown_by_github(text: &str) -> String {
+    Anchorizer::new().anchorize(text.trim())
+}
+
+/// Return the same anchor, as anchors compare.
 fn on_github(text: &str) -> String {
-    settled(&Anchorizer::new().anchorize(text.trim()))
+    settled(&shown_by_github(text))
 }
 
 /// Return the anchor Python-Markdown makes of a heading of text `text`, its accents taken off, and

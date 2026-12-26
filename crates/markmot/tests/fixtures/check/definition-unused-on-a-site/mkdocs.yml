@@ -1,0 +1,6 @@
+site_name: The boat
+
+markdown_extensions:
+  - admonition
+  - pymdownx.tabbed:
+      alternate_style: true

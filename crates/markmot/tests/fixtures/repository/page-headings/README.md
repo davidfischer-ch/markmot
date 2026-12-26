@@ -1,0 +1,3 @@
+# The kitchen
+
+Some recipes.

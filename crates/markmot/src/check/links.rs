@@ -7,7 +7,7 @@ use regex::Regex;
 
 use super::Report;
 use super::catalog::Id;
-use super::page::{LinkKind, Page};
+use super::page::{Link, LinkKind, Page};
 use super::source::{is_within, label};
 use crate::wrap;
 
@@ -39,18 +39,39 @@ static ATTRIBUTES: LazyLock<Regex> =
 static SNIPPET_MARK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[ \t>]*-+8<-+[ \t]*$").expect("a valid pattern"));
 
+/// The texts that show nothing of where a link leads, in English and in French.
+const VAGUE: [&str; 17] = [
+    "ce lien",
+    "cliquer ici",
+    "cliquez ici",
+    "click",
+    "click here",
+    "click this link",
+    "en savoir plus",
+    "find out more",
+    "here",
+    "ici",
+    "learn more",
+    "lien",
+    "link",
+    "lire la suite",
+    "read more",
+    "see here",
+    "this link",
+];
+
 /// The places of a page an extension reads as settings, not as text.
-struct Settings {
+pub(super) struct Lists {
     /// The bytes of each attribute list.
-    lists: Vec<Range<usize>>,
+    attributes: Vec<Range<usize>>,
     /// The lines of each block of files `pymdownx.snippets` includes, by their indexes: from a
     /// `--8<--` alone to the next one, or to the end of the page.
     snippets: Vec<Range<usize>>,
 }
 
-impl Settings {
+impl Lists {
     /// Return those of `page`.
-    fn of(page: &Page) -> Self {
+    pub(super) fn of(page: &Page) -> Self {
         let text = &page.source.text;
         let lines = page.source.lines.iter().enumerate();
         let mut marks = lines
@@ -62,7 +83,7 @@ impl Settings {
             snippets.push(start..end);
         }
         Self {
-            lists: ATTRIBUTES
+            attributes: ATTRIBUTES
                 .find_iter(text)
                 .map(|list| list.range())
                 .collect(),
@@ -72,11 +93,11 @@ impl Settings {
 
     /// Return whether they hold the byte at `offset` of `page`: in an attribute list, in the
     /// definition of an abbreviation, or in the name of a file to include.
-    fn hold(&self, page: &Page, offset: usize) -> bool {
+    pub(super) fn hold(&self, page: &Page, offset: usize) -> bool {
         let index = page.source.line_of(offset);
         let line = &page.source.text[page.source.lines[index].clone()];
         let content = line.trim_start_matches([' ', '\t', '>']);
-        is_within(&self.lists, offset)
+        is_within(&self.attributes, offset)
             || is_within(&self.snippets, index)
             || wrap::SNIPPET_LINE.is_match(content)
             || wrap::ABBREVIATION.is_match(content)
@@ -105,11 +126,12 @@ pub(super) fn check(page: &Page, report: &mut Report) {
 
 /// Check each link and each image alone.
 fn links(page: &Page, report: &mut Report) {
-    let settings = Settings::of(page);
+    let lists = Lists::of(page);
     for link in &page.links {
         if page.holds_jinja(link.span.clone()) {
             continue;
         }
+        vague(link, report);
         let start = link.span.start;
         let after = &page.source.text[link.span.end..];
         match link.kind {
@@ -130,7 +152,7 @@ fn links(page: &Page, report: &mut Report) {
             }
             LinkKind::Bare
                 if page.source.text[link.span.clone()].starts_with("http")
-                    && !settings.hold(page, start) =>
+                    && !lists.hold(page, start) =>
             {
                 report.add(
                     Id::BareAddress,
@@ -145,6 +167,29 @@ fn links(page: &Page, report: &mut Report) {
             | LinkKind::Bare
             | LinkKind::Tag => {}
         }
+    }
+}
+
+/// Check that the text of `link` shows where it leads. An address that holds the same word shows
+/// that the text is a name.
+fn vague(link: &Link, report: &mut Report) {
+    let text = label(
+        link.text
+            .trim_matches(|end: char| !end.is_alphanumeric() && end != '\u{1a}'),
+    );
+    if !VAGUE.contains(&text.as_str()) {
+        return;
+    }
+    let mut words = link
+        .address
+        .split(|character: char| !character.is_alphanumeric());
+    if !words.any(|word| word.to_lowercase() == text) {
+        report.add(
+            Id::LinkText,
+            link.span.start,
+            format!("the text \"{text}\" does not show where the link leads"),
+            "write the name of the page it leads to",
+        );
     }
 }
 

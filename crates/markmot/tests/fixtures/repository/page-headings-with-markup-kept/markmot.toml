@@ -1,0 +1,8 @@
+[check.page-headings.paths]
+"." = [
+  "# The `boat` command",
+  "## **Prices** &amp; tickets",
+  "## [Times](https://example.org/times)",
+  "## Harbours ##",
+  "## Refunds { #refunds }",
+]

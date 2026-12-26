@@ -421,6 +421,25 @@ fn the_mistakes_of_a_page_follow_its_text() {
 }
 
 #[test]
+fn a_check_with_settings_finds_its_mistakes_in_an_open_page() {
+    let root = repository("check-settings");
+    let settings = "[check.page-headings.paths]\n\"docs\" = [\"## Prices\"]\n\n\
+                    [check.name-spelling]\nnames = [\"GitHub\"]\n";
+    fs::write(root.join("markmot.toml"), settings).unwrap();
+    fs::create_dir(root.join("docs")).unwrap();
+    let page = root.join("docs/a.md");
+    fs::write(&page, "# A\n").unwrap();
+    let mut editor = Editor::open(&[&root], &json!({}));
+    editor.open_page(&address(&page), "# On Github\n");
+    let mistakes = editor.mistakes();
+    let names: Vec<&str> = mistakes
+        .iter()
+        .map(|mistake| mistake["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["page-headings", "name-spelling"]);
+}
+
+#[test]
 fn a_mistake_links_to_a_section_of_the_documentation() {
     let mut editor = Editor::open(&[], &json!({}));
     editor.open_page("untitled:a", WRONG);

@@ -1,0 +1,1 @@
+input.md:5:1: footnote-order: the footnote [^nine] is defined above [^year], and the text uses [^year] first; fix: move the definition of [^year] above this one

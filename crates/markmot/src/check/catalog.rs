@@ -24,6 +24,9 @@ pub struct Check {
     pub summary: &'static str,
     /// Why this is a mistake, and what the check leaves alone.
     pub reason: &'static str,
+    /// The settings of both pages below, as `markmot.toml` holds them, `None` for a check that
+    /// needs none.
+    pub settings: Option<&'static str>,
     /// A page with the mistake.
     pub bad: &'static str,
     /// The same page without it.
@@ -53,16 +56,20 @@ pub enum ByDefault {
     Off,
     /// It does on a page of a MkDocs site that does not use `pymdownx.magiclink`.
     OnMkDocs,
+    /// It does once its table is in the settings: see [`Check::settings`].
+    WithSettings,
 }
 
 impl ByDefault {
-    /// Return the word `markmot explain` and the documentation show: `on`, `off` or `MkDocs`.
+    /// Return the word `markmot explain` and the documentation show: `on`, `off`, `MkDocs` or
+    /// `settings`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::On => "on",
             Self::Off => "off",
             Self::OnMkDocs => "MkDocs",
+            Self::WithSettings => "settings",
         }
     }
 }
@@ -128,6 +135,34 @@ pub(super) enum Id {
     BoldTitle,
     /// Two headings with the same text.
     SameHeading,
+    /// A heading that ends with a full stop, a comma or a colon.
+    HeadingPunctuation,
+    /// A heading with nothing under it.
+    SectionEmpty,
+    /// A heading all in bold.
+    HeadingBold,
+    /// A link whose text is « here ».
+    LinkText,
+    /// The definition of a link or of a footnote that nothing uses.
+    DefinitionUnused,
+    /// Footnotes defined in another order than the text uses them.
+    FootnoteOrder,
+    /// A table of contents that misses a heading.
+    ContentsOutdated,
+    /// A page with too much bold.
+    BoldAmount,
+    /// A character that nobody sees.
+    InvisibleCharacters,
+    /// An element of raw HTML that is not allowed.
+    HtmlElement,
+    /// A required heading that is missing.
+    PageHeadings,
+    /// A name written with other capitals than in the settings.
+    NameSpelling,
+    /// A forbidden word.
+    WordForbidden,
+    /// A link between two folders that must stay apart.
+    FolderLink,
 }
 
 impl Id {
@@ -138,7 +173,7 @@ impl Id {
 }
 
 /// The count of checks.
-pub(super) const COUNT: usize = 29;
+pub(super) const COUNT: usize = 43;
 
 /// Every check, in the order `markmot explain` lists them.
 pub static CHECKS: &[Check] = &TABLE;
@@ -154,6 +189,7 @@ static TABLE: [Check; COUNT] = [
         reason: "The levels of the headings make the table of contents, and a screen reader uses \
                  them to move around the page. When a level is missing, a section seems lost. The \
                  first heading of a page can have any level.",
+        settings: None,
         bad: "# The boat\n\n### Tickets\n",
         good: "# The boat\n\n## Tickets\n",
     },
@@ -168,6 +204,7 @@ static TABLE: [Check; COUNT] = [
                  MkDocs does not show it when the page has a heading of level 1. A heading with a \
                  version number is not reported: many changelogs have a heading of level 1 for \
                  each version.",
+        settings: None,
         bad: "# The boat\n\n# Tickets\n",
         good: "# The boat\n\n## Tickets\n",
     },
@@ -180,6 +217,7 @@ static TABLE: [Check; COUNT] = [
         reason: "GitHub and GitLab show the line as text, with its #. A line with a single # may \
                  be a tag such as #travel. It is reported only when it stands alone and a capital \
                  letter follows the #.",
+        settings: None,
         bad: "##Tickets\n\nBuy them on board.\n",
         good: "## Tickets\n\nBuy them on board.\n",
     },
@@ -192,6 +230,7 @@ static TABLE: [Check; COUNT] = [
         reason: "The text of a link goes between square brackets, and its address between \
                  parentheses. The other way round, the page shows the brackets and there is no \
                  link.",
+        settings: None,
         bad: "Read (the timetable)[https://example.org/times].\n",
         good: "Read [the timetable](https://example.org/times).\n",
     },
@@ -203,6 +242,7 @@ static TABLE: [Check; COUNT] = [
         summary: "A link has no address",
         reason: "A click on this link leads nowhere. An address of # alone is not reported: it \
                  leads to the top of the page.",
+        settings: None,
         bad: "Read [the timetable]().\n",
         good: "Read [the timetable](https://example.org/times).\n",
     },
@@ -216,6 +256,7 @@ static TABLE: [Check; COUNT] = [
                  Without that line, the page shows the brackets and there is no link. Nothing is \
                  reported on a MkDocs site that can define labels outside the page, with \
                  mkdocstrings, autorefs or the auto_append of pymdownx.snippets.",
+        settings: None,
         bad: "Read [the timetable][times].\n",
         good: "Read [the timetable][times].\n\n[times]: https://example.org/times\n",
     },
@@ -231,6 +272,7 @@ static TABLE: [Check; COUNT] = [
                  opens it at the top. GitHub, GitLab and MkDocs write some anchors differently: a \
                  link is reported only when it is wrong for all of them. An anchor set by { #id }, \
                  id=\"\" or name=\"\" counts too.",
+        settings: None,
         bad: "# The boat\n\nSee [how to pay](#pay).\n\n## Payment\n",
         good: "# The boat\n\nSee [how to pay](#payment).\n\n## Payment\n",
     },
@@ -245,6 +287,7 @@ static TABLE: [Check; COUNT] = [
                  readme.md does not lead to README.md. A file is not reported when git ignores it, \
                  when it is in a submodule, or when a plugin of the MkDocs site may make it. \
                  markmot does not check websites.",
+        settings: None,
         bad: "Read [the timetable](timetabel.md).\n",
         good: "Read [the timetable](timetable.md).\n",
     },
@@ -258,6 +301,7 @@ static TABLE: [Check; COUNT] = [
                  #tickets-1 on GitHub and GitLab, #tickets_1 on MkDocs. A link to #tickets leads \
                  to the first one. It is reported only in a list that names the headings below it \
                  in the same order: elsewhere, nothing shows which heading is meant.",
+        settings: None,
         bad: "* [Boat](#boat)\n* [Tickets](#tickets)\n* [Train](#train)\n* [Tickets](#tickets)\n\n\
               ## Boat\n\n### Tickets\n\n## Train\n\n### Tickets\n",
         good: "* [Boat](#boat)\n* [Tickets](#tickets)\n* [Train](#train)\n\
@@ -274,6 +318,7 @@ static TABLE: [Check; COUNT] = [
                  them leads nowhere, or to the website of somebody who wants to deceive the \
                  reader. A word is reported when all its other letters are Latin. An address \
                  written in Cyrillic or in Greek is not reported.",
+        settings: None,
         bad: "The timetable is on <https://ex\u{430}mple.org/times>.\n",
         good: "The timetable is on <https://example.org/times>.\n",
     },
@@ -287,6 +332,7 @@ static TABLE: [Check; COUNT] = [
                  the folder of the pages, its entry leads to an error page. The check runs when \
                  you give markmot a folder that holds all the pages of the site. Nothing is \
                  reported when a plugin may make the page.",
+        settings: None,
         bad: "nav:\n  - Home: index.md\n  - Timetable: timetabel.md\n",
         good: "nav:\n  - Home: index.md\n  - Timetable: timetable.md\n",
     },
@@ -298,6 +344,7 @@ static TABLE: [Check; COUNT] = [
         summary: "A footnote is used but not defined",
         reason: "The text of a footnote is on a line that starts with [^label]:. Without that \
                  line, the page shows [^label] as text.",
+        settings: None,
         bad: "The boat runs all year[^1].\n",
         good: "The boat runs all year[^1].\n\n[^1]: Except on 1 January.\n",
     },
@@ -308,6 +355,7 @@ static TABLE: [Check; COUNT] = [
         by_default: ByDefault::On,
         summary: "A footnote has no text",
         reason: "The reader follows the footnote and finds nothing.",
+        settings: None,
         bad: "The boat runs all year[^1].\n\n[^1]:\n",
         good: "The boat runs all year[^1].\n\n[^1]: Except on 1 January.\n",
     },
@@ -322,6 +370,7 @@ static TABLE: [Check; COUNT] = [
                  number of cells, the whole table is shown as text. On GitHub and GitLab, a | \
                  inside code also starts a new cell, unless it is written \\|. A row with a \
                  single cell is not reported: it often serves as a title inside the table.",
+        settings: None,
         bad: "| Stop | Time |\n|------|------|\n| Harbour | 9:00 | daily |\n",
         good: "| Stop | Time |\n|------|------|\n| Harbour | 9:00 |\n",
     },
@@ -332,6 +381,7 @@ static TABLE: [Check; COUNT] = [
         by_default: ByDefault::On,
         summary: "A blank line separates rows from their table",
         reason: "A blank line ends a table. The rows below it are shown as text, with their |.",
+        settings: None,
         bad: "| Stop | Time |\n|------|------|\n| Harbour | 9:00 |\n\n| Castle | 9:25 |\n",
         good: "| Stop | Time |\n|------|------|\n| Harbour | 9:00 |\n| Castle | 9:25 |\n",
     },
@@ -344,6 +394,7 @@ static TABLE: [Check; COUNT] = [
         reason: "Everything below the opening ``` is shown as code, up to the end of the page or \
                  of the list item. markmot checks nothing below this line: correct it, then run \
                  the command again.",
+        settings: None,
         bad: "Install it:\n\n```sh\nmake install\n\nThen start it.\n",
         good: "Install it:\n\n```sh\nmake install\n```\n\nThen start it.\n",
     },
@@ -357,6 +408,7 @@ static TABLE: [Check; COUNT] = [
                  than the inner one. With the same number, the inner fence closes the outer \
                  block, and below it, text is shown as code and code as text. markmot checks \
                  nothing below this line: correct it, then run the command again.",
+        settings: None,
         bad: "```markdown\nRun this:\n\n```sh\nmake\n```\n\nThen wait.\n```\n",
         good: "````markdown\nRun this:\n\n```sh\nmake\n```\n\nThen wait.\n````\n",
     },
@@ -368,6 +420,7 @@ static TABLE: [Check; COUNT] = [
         summary: "A comment is never closed",
         reason: "Everything below <!-- is hidden, up to the end of the page. Inside a paragraph, \
                  the page shows <!-- as text.",
+        settings: None,
         bad: "The boat leaves at nine.\n\n<!-- To check\n\nBring a coat.\n",
         good: "The boat leaves at nine.\n\n<!-- To check -->\n\nBring a coat.\n",
     },
@@ -381,6 +434,7 @@ static TABLE: [Check; COUNT] = [
                  brackets. A blank line after the opening tag starts Markdown again on GitHub and \
                  GitLab. MkDocs needs the attribute markdown on the tag, and the extension \
                  md_in_html.",
+        settings: None,
         bad: "<div>\nThe boat leaves at **nine**.\n</div>\n",
         good: "<div markdown>\n\nThe boat leaves at **nine**.\n\n</div>\n",
     },
@@ -392,6 +446,7 @@ static TABLE: [Check; COUNT] = [
         summary: "An image has no description",
         reason: "A screen reader reads the description aloud, and the page shows it when the image \
                  cannot be loaded.",
+        settings: None,
         bad: "![](harbour.png)\n",
         good: "![The harbour at low tide](harbour.png)\n",
     },
@@ -404,6 +459,7 @@ static TABLE: [Check; COUNT] = [
         reason: "The markers must touch the text. With a space between them, the page shows the \
                  markers. A single * or _ is not reported, because it is often no marker, as in \
                  *.txt.",
+        settings: None,
         bad: "The boat leaves at **nine **.\n",
         good: "The boat leaves at **nine**.\n",
     },
@@ -415,6 +471,7 @@ static TABLE: [Check; COUNT] = [
         summary: "The marks of a merge conflict are still in the page",
         reason: "Git writes these lines when two people change the same place. They stay until \
                  somebody chooses which version to keep.",
+        settings: None,
         bad: "<<<<<<< HEAD\nThe boat leaves at nine.\n=======\nThe boat leaves at ten.\n>>>>>>> summer\n",
         good: "The boat leaves at ten.\n",
     },
@@ -427,6 +484,7 @@ static TABLE: [Check; COUNT] = [
         reason: "A text saved in one encoding and opened in another loses its accents and its \
                  quotation marks: é becomes Ã©. The mark U+FFFD stands for a character that is \
                  lost.",
+        settings: None,
         bad: "The cafÃ© is on the upper deck.\n",
         good: "The café is on the upper deck.\n",
     },
@@ -439,6 +497,7 @@ static TABLE: [Check; COUNT] = [
         reason: "GitHub and GitLab make a link of an address typed alone. MkDocs shows it as \
                  text, unless the site uses pymdownx.magiclink. The check runs on the pages of a \
                  MkDocs site without this extension. Enable it to run it everywhere.",
+        settings: None,
         bad: "The timetable is on https://example.org/times.\n",
         good: "The timetable is on <https://example.org/times>.\n",
     },
@@ -449,6 +508,7 @@ static TABLE: [Check; COUNT] = [
         by_default: ByDefault::On,
         summary: "A markmot-ignore comment names no known check",
         reason: "The comment has no effect, and the mistake it was written for is still reported.",
+        settings: None,
         bad: "<!-- markmot-ignore image-descripton -->\n\nThe harbour at low tide.\n",
         good: "<!-- markmot-ignore image-description -->\n\n![](harbour.png)\n",
     },
@@ -460,6 +520,7 @@ static TABLE: [Check; COUNT] = [
         summary: "A code block does not name its language",
         reason: "The language after the ``` gives the code its colours. Write text when there is \
                  none.",
+        settings: None,
         bad: "```\nmake install\n```\n",
         good: "```sh\nmake install\n```\n",
     },
@@ -471,6 +532,7 @@ static TABLE: [Check; COUNT] = [
         summary: "The page does not start with a heading of level 1",
         reason: "The title tells the reader where they are. A title in the front matter counts, \
                  and so does an <h1>.",
+        settings: None,
         bad: "The boat leaves at nine.\n",
         good: "# The boat\n\nIt leaves at nine.\n",
     },
@@ -482,6 +544,7 @@ static TABLE: [Check; COUNT] = [
         summary: "A line in bold or italics is used as a heading",
         reason: "Such a line is not in the table of contents, and no link can lead to it. A \
                  line that ends with a punctuation mark is not reported.",
+        settings: None,
         bad: "**Tickets**\n\nBuy them on board.\n",
         good: "## Tickets\n\nBuy them on board.\n",
     },
@@ -495,7 +558,216 @@ static TABLE: [Check; COUNT] = [
                  the second one changes when the first is removed. The same heading under two \
                  different sections is not reported: a changelog repeats Added under each \
                  version.",
+        settings: None,
         bad: "# The boat\n\n## Tickets\n\n## Tickets\n",
         good: "# The boat\n\n## Tickets\n\n## Refunds\n",
+    },
+    Check {
+        id: Id::HeadingPunctuation,
+        name: "heading-punctuation",
+        code: Some("MD026"),
+        by_default: ByDefault::Off,
+        summary: "A heading ends with a full stop, a comma or a colon",
+        reason: "A heading is a title, not a sentence, and the mark is also shown in the table of \
+                 contents. A question mark and an exclamation mark are not reported. Neither is a \
+                 full stop after a number, nor one after a word that may be an abbreviation: a \
+                 word of four letters or less, such as etc., or one that the text of the page \
+                 never has without a full stop.",
+        settings: None,
+        bad: "## Tickets:\n\nBuy them on board.\n",
+        good: "## Tickets\n\nBuy them on board.\n",
+    },
+    Check {
+        id: Id::SectionEmpty,
+        name: "section-empty",
+        code: Some("MD082"),
+        by_default: ByDefault::Off,
+        summary: "A section has no content",
+        reason: "The reader follows the heading and finds nothing. A section is reported when \
+                 the next heading has the same level or a higher one. A heading of a lower level \
+                 counts as content, and so do a comment and a tag. These are not reported: the \
+                 title that opens the page, the last section, a heading with a link, a heading \
+                 with a version number.",
+        settings: None,
+        bad: "# The boat\n\n## Tickets\n\n## Refunds\n\nWrite to the harbour.\n",
+        good: "# The boat\n\n## Refunds\n\nWrite to the harbour.\n",
+    },
+    Check {
+        id: Id::HeadingBold,
+        name: "heading-bold",
+        code: Some("MD093"),
+        by_default: ByDefault::Off,
+        summary: "A whole heading is in bold",
+        reason: "A heading already stands out, and the site chooses its look. A heading with only \
+                 some words in bold is not reported. Neither is one in italics, which may be the \
+                 title of a book.",
+        settings: None,
+        bad: "## **Tickets**\n\nBuy them on board.\n",
+        good: "## Tickets\n\nBuy them on board.\n",
+    },
+    Check {
+        id: Id::LinkText,
+        name: "link-text",
+        code: Some("MD059"),
+        by_default: ByDefault::Off,
+        summary: "The text of a link does not show where it leads",
+        reason: "A screen reader can read the links alone, one after the other. A link named here \
+                 then says nothing. markmot knows such texts in English and in French: here, \
+                 click here, link, read more, ici, cliquez ici, lien. In another language, \
+                 nothing is reported.",
+        settings: None,
+        bad: "The timetable is [here](times.md).\n",
+        good: "Read [the timetable](times.md).\n",
+    },
+    Check {
+        id: Id::DefinitionUnused,
+        name: "definition-unused",
+        code: Some("MD053"),
+        by_default: ByDefault::Off,
+        summary: "The definition of a link or a footnote is never used",
+        reason: "The page does not show it. Often its link was deleted or its label is \
+                 misspelled, and GitHub then hides the text of the footnote. A definition used as \
+                 a comment, such as [//]: # (a note), is not reported.",
+        settings: None,
+        bad: "The boat runs all year.\n\n[times]: https://example.org/times\n",
+        good: "The boat runs all year: see [the timetable][times].\n\n\
+               [times]: https://example.org/times\n",
+    },
+    Check {
+        id: Id::FootnoteOrder,
+        name: "footnote-order",
+        code: Some("MD067"),
+        by_default: ByDefault::Off,
+        summary: "The footnotes are not defined in the order of their use",
+        reason: "MkDocs numbers the footnotes in the order of their definitions: the text then \
+                 shows 2 before 1. GitHub numbers them in the order in which the text uses them.",
+        settings: None,
+        bad: "The boat runs all year[^year] at nine[^nine].\n\n[^nine]: At ten on Sunday.\n\
+              [^year]: Except on 1 January.\n",
+        good: "The boat runs all year[^year] at nine[^nine].\n\n[^year]: Except on 1 January.\n\
+               [^nine]: At ten on Sunday.\n",
+    },
+    Check {
+        id: Id::ContentsOutdated,
+        name: "contents-outdated",
+        code: Some("MD073"),
+        by_default: ByDefault::Off,
+        summary: "A table of contents does not have all the headings",
+        reason: "The reader does not learn that the section exists. A list is read as a table of \
+                 contents when it has three entries or more, each one a link to a heading below \
+                 it, in the order of the page, and most of them have the text of their heading. A \
+                 heading is missing when the list has other headings of the same level in the \
+                 same section, and no link beside the list leads to it. Nothing is reported when many \
+                 headings are missing: the list is then a choice. A heading marked with \
+                 <!-- omit in toc --> is left out.",
+        settings: None,
+        bad: "* [Times](#times)\n* [Tickets](#tickets)\n* [Harbours](#harbours)\n\n\
+              ## Times\n\n## Tickets\n\n## Refunds\n\n## Harbours\n",
+        good: "* [Times](#times)\n* [Tickets](#tickets)\n* [Refunds](#refunds)\n\
+               * [Harbours](#harbours)\n\n\
+               ## Times\n\n## Tickets\n\n## Refunds\n\n## Harbours\n",
+    },
+    Check {
+        id: Id::BoldAmount,
+        name: "bold-amount",
+        code: Some("MD081"),
+        by_default: ByDefault::Off,
+        summary: "The page has too much bold",
+        reason: "When a lot of text is in bold, nothing stands out. A page is reported when it \
+                 has 300 letters or more, and more than one letter in four is in bold. Only the \
+                 paragraphs and the lists count, not the headings, the tables or the code.",
+        settings: None,
+        bad: "**The boat leaves from the old harbour at nine** every day, except on 1 January. \
+              **Buy the ticket on board, or at the office** next to the lighthouse. The crossing \
+              takes an hour and a half. **Bring a warm coat, because the wind is cold**, even \
+              in summer. Dogs travel free on the lower deck. The last boat back leaves the island \
+              at six, and **it does not wait for anybody**. Look at the board on the pier before \
+              you go.\n",
+        good: "The boat leaves from the old harbour **at nine** every day, except on 1 January. \
+               Buy the ticket on board, or at the office next to the lighthouse. The crossing \
+               takes an hour and a half. Bring a warm coat, because the wind is cold, even in \
+               summer. Dogs travel free on the lower deck. The last boat back leaves the island \
+               at six, and **it does not wait for anybody**. Look at the board on the pier before \
+               you go.\n",
+    },
+    Check {
+        id: Id::InvisibleCharacters,
+        name: "invisible-characters",
+        code: Some("MD084"),
+        by_default: ByDefault::Off,
+        summary: "The page has a character that nobody sees",
+        reason: "Such a character often comes with a text copied from a website. A search then \
+                 does not find the word, and a command does not work once copied. These are the \
+                 zero width characters, the direction marks and the soft hyphen. They are not \
+                 reported where an emoji or a script needs them, such as Arabic, Hindi or Thai.",
+        settings: None,
+        bad: "The boat leaves from the har\u{200b}bour.\n",
+        good: "The boat leaves from the harbour.\n",
+    },
+    Check {
+        id: Id::HtmlElement,
+        name: "html-element",
+        code: Some("MD033"),
+        by_default: ByDefault::WithSettings,
+        summary: "The page has an HTML element that is not allowed",
+        reason: "Some elements have a form in Markdown, and some websites remove others. \
+                 The settings list those that the pages may have. A name between < and > that is \
+                 no element, such as <file>, is reported too: the page does not show it.",
+        settings: Some("[check.html-element]\nallow = [\"br\", \"details\", \"summary\"]\n"),
+        bad: "The boat leaves at <b>nine</b>.\n",
+        good: "The boat leaves at **nine**.\n",
+    },
+    Check {
+        id: Id::PageHeadings,
+        name: "page-headings",
+        code: Some("MD043"),
+        by_default: ByDefault::WithSettings,
+        summary: "The page does not have the required headings",
+        reason: "Pages of the same kind are easier to read when they have the same sections in \
+                 the same order. The settings list the headings of a folder or of a page. The \
+                 page can have others.",
+        settings: Some("[check.page-headings.paths]\n\"docs\" = [\"## Times\", \"## Tickets\"]\n"),
+        bad: "# The boat\n\n## Times\n\nEvery day at nine.\n",
+        good: "# The boat\n\n## Times\n\nEvery day at nine.\n\n## Tickets\n\nBuy them on board.\n",
+    },
+    Check {
+        id: Id::NameSpelling,
+        name: "name-spelling",
+        code: Some("MD044"),
+        by_default: ByDefault::WithSettings,
+        summary: "A name is written with the wrong capitals",
+        reason: "A name written in one way is easier to search and to recognize. The settings \
+                 list the names. A name is not reported in code, in an address, in the name of a \
+                 file, alone between quotation marks, or as a part of a longer word.",
+        settings: Some("[check.name-spelling]\nnames = [\"GitHub\", \"MkDocs\"]\n"),
+        bad: "The site is made with Mkdocs, and github publishes it.\n",
+        good: "The site is made with MkDocs, and GitHub publishes it.\n",
+    },
+    Check {
+        id: Id::WordForbidden,
+        name: "word-forbidden",
+        code: Some("MD061"),
+        by_default: ByDefault::WithSettings,
+        summary: "The page has a forbidden word",
+        reason: "The settings list the words or the groups of words to avoid. Capitals do not \
+                 count. Each form is a word of its own: simple does not forbid simply. A word is \
+                 not reported in code, in an address, in the name of a file, alone between \
+                 quotation marks, or as a part of a longer word.",
+        settings: Some("[check.word-forbidden]\nwords = [\"simply\", \"of course\"]\n"),
+        bad: "Simply buy the ticket on board.\n",
+        good: "Buy the ticket on board.\n",
+    },
+    Check {
+        id: Id::FolderLink,
+        name: "folder-link",
+        code: Some("MD102"),
+        by_default: ByDefault::WithSettings,
+        summary: "A link leads to a folder that must stay apart",
+        reason: "Some folders are for different readers, such as two languages. A link from one \
+                 to the other sends the reader to a page that is not for them. The settings list \
+                 the folders whose pages must not link to each other.",
+        settings: Some("[check.folder-link]\nfolders = [\"docs\", \"internal\"]\n"),
+        bad: "Read [the prices](../internal/prices.md).\n",
+        good: "Read [the timetable](timetable.md).\n",
     },
 ];

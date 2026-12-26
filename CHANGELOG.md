@@ -13,6 +13,22 @@ The first version.
 * It also reports a link to a missing file, a link to a heading that another page does not have, and
   an entry of a MkDocs menu whose page does not exist. It finds a table of contents with two entries
   for one heading, and an address with a letter that only looks like a Latin one.
+* Nine more checks are off by default:
+    * `heading-punctuation`: a heading ends with a full stop, a comma or a colon.
+    * `section-empty`: a section has no content.
+    * `heading-bold`: a whole heading is in bold.
+    * `link-text`: the text of a link is "here", "click here" or the like, in English or in French.
+    * `definition-unused`: the definition of a link or a footnote is never used.
+    * `footnote-order`: the footnotes are not defined in the order of their use.
+    * `contents-outdated`: a table of contents does not have all the headings.
+    * `bold-amount`: more than a quarter of the text is in bold.
+    * `invisible-characters`: a zero width character, a direction mark or a soft hyphen.
+* Five checks run once their table is in the settings file:
+    * `html-element`: the HTML elements that a page may have.
+    * `page-headings`: the headings that the pages of a folder must have.
+    * `name-spelling`: the capitals of names, such as `GitHub`.
+    * `word-forbidden`: the words to avoid.
+    * `folder-link`: the folders whose pages must not link to each other.
 * The command `markmot hook` formats the page an AI agent has just edited, and reports the mistakes
   that are left to the agent. It supports Claude Code, Codex and Gemini CLI. In Cursor, it only
   formats.

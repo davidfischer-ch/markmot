@@ -1,0 +1,1 @@
+input.md:3:3: contents-outdated: this table of contents does not have the heading "Reductions" of line 18 and another one; fix: add an entry for each, such as [Reductions](#reductions)

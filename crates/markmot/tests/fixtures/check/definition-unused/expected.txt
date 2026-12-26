@@ -1,0 +1,3 @@
+input.md:9:1: definition-unused: nothing in the page uses the label [times]; fix: delete this definition, or write the link that needs it
+input.md:10:1: definition-unused: nothing in the page uses the label [refunds]; fix: delete this definition, or write the link that needs it
+input.md:13:1: definition-unused: nothing in the page uses the footnote [^sunday]; fix: write [^sunday] in the text it is about, or delete the footnote

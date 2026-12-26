@@ -28,7 +28,7 @@ use std::ops::RangeInclusive;
 use std::panic::{self, AssertUnwindSafe};
 
 pub use check::{
-    ByDefault, CHECKS, Check, Checks, Files, Finding, Repository, UnknownCheck, check,
+    ByDefault, CHECKS, Check, Checks, Files, Finding, Repository, UnknownCheck, WrongSetting, check,
 };
 pub use flavor::{Extension, Flavor, SiteConfig, SiteError};
 pub use jinja::{Delimiters, Rejected, UnreadJinja};

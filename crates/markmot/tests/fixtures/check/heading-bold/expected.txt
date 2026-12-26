@@ -1,0 +1,7 @@
+input.md:1:3: heading-bold: the whole heading is in bold; fix: delete the ** around it
+input.md:3:5: heading-bold: the whole heading is in bold; fix: delete the ** around it
+input.md:7:5: heading-bold: the whole heading is in bold; fix: delete the ** around it
+input.md:11:4: heading-bold: the whole heading is in bold; fix: delete the ** around it
+input.md:15:4: heading-bold: the whole heading is in bold; fix: delete the __ around it, or put it between backticks if it is code
+input.md:19:4: heading-bold: the whole heading is in bold; fix: delete the ** around it
+input.md:23:1: heading-bold: the whole heading is in bold; fix: delete the ** around it

@@ -1,5 +1,6 @@
 //! The checks of the headings, and of what stands for one.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -19,6 +20,25 @@ static NO_SPACE: LazyLock<Regex> = LazyLock::new(|| {
 /// changelog.
 static VERSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[0-9]\.[0-9]|unreleased").expect("a valid pattern"));
+/// The marks that end no heading, but for the question mark and the exclamation mark.
+const POINTS: [char; 9] = ['.', ',', ';', ':', '。', '，', '；', '：', '、'];
+/// The short name of an emoji or an entity at the end of a text: `:boat:`, `&nbsp;`.
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?::[\w+-]+:|&#?\w+;)$").expect("a valid pattern"));
+/// The attribute list a heading ends on, and the `#` that close it.
+static ENDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:\s*\{(?::|\s*[#.]|[^{}]*=)[^{}]*\})?(?:\s+#+)?\s*$").expect("a valid pattern")
+});
+/// A word, or a number.
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{Alphabetic}\p{N}]+").expect("a valid pattern"));
+/// A line across the page.
+static RULE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
+        .expect("a valid pattern")
+});
+/// The letters of the longest word that may be short for another one, as in `etc.`.
+const SHORT: usize = 4;
 /// What ends a sentence, or a label: a line in bold ending on it is no heading.
 const ENDINGS: [char; 10] = ['.', ',', ';', ':', '!', '?', '…', '。', '！', '？'];
 
@@ -28,6 +48,9 @@ pub(super) fn check(page: &Page, report: &mut Report) {
     titles(page, report);
     spaces(page, report);
     repeated(page, report);
+    points(page, report);
+    empty_sections(page, report);
+    covered(page, report);
     if let Some(first) = &page.first
         && !first.title
         && !page.source.titled
@@ -170,5 +193,162 @@ fn repeated(page: &Page, report: &mut Report) {
                 "change its text to what this part is about",
             );
         }
+    }
+}
+
+/// Return where the source of `heading`, one of `page`, ends from its start: its attribute list,
+/// the `#` that close it and the line that underlines it left out.
+fn end_of(page: &Page, heading: &Heading) -> usize {
+    let text = &page.source.text[heading.offset..heading.end];
+    let text = match text.rsplit_once('\n') {
+        Some((text, _)) if !text.starts_with('#') => text,
+        _ => text,
+    };
+    ENDS.find(text).map_or(text.len(), |ends| ends.start())
+}
+
+/// Return what `heading`, one of `page`, is written with, between its marks.
+pub(super) fn source_of<'p>(page: &'p Page, heading: &Heading) -> &'p str {
+    let text = &page.source.text[heading.offset..][..end_of(page, heading)];
+    text.trim_start_matches('#').trim()
+}
+
+/// Return the letters and the digits `text` ends on, past the marks of an emphasis.
+fn last_word(text: &str) -> &str {
+    let text = text.trim_end_matches(['*', '_']);
+    let other = |character: char| !character.is_alphanumeric();
+    text.rsplit(other).next().unwrap_or("")
+}
+
+/// Return the words that `page` writes in its text without a point after them, in small letters.
+fn words_without_point(page: &Page) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for leaf in &page.leaves {
+        let text = &page.words[leaf.clone()];
+        for word in WORD.find_iter(text) {
+            if !text[word.end()..].trim_start_matches('*').starts_with('.') {
+                found.insert(word.as_str().to_lowercase());
+            }
+        }
+    }
+    found
+}
+
+/// Check that no heading ends with a punctuation mark. A point may belong to a word cut short: it
+/// is one of the text when the page also writes this word without it.
+fn points(page: &Page, report: &mut Report) {
+    let written = OnceCell::new();
+    for heading in page.headings.iter().filter(|heading| heading.top) {
+        let start = heading.offset;
+        let text = &page.source.text[start..start + end_of(page, heading)];
+        let text = text.trim_end_matches(['*', '_']);
+        let Some(mark) = text
+            .chars()
+            .next_back()
+            .filter(|last| POINTS.contains(last))
+        else {
+            continue;
+        };
+        let words = &text[..text.len() - mark.len_utf8()];
+        let last = words.rsplit(char::is_whitespace).next().unwrap_or("");
+        let letters = last.chars().filter(|letter| letter.is_alphanumeric());
+        let ascii = mark.is_ascii();
+        let short = ascii && letters.count() <= if mark == '.' { SHORT } else { 1 };
+        let shortens = || {
+            let written = written.get_or_init(|| words_without_point(page));
+            let word = last_word(words);
+            !word.is_empty() && !written.contains(&word.to_lowercase())
+        };
+        // `e.g.`, `...`, `C::`, `tableView:cell:`, a Greek question and `Version 2.` end so.
+        if short
+            || last.contains(mark)
+            || (mark == '.' && (last.contains(char::is_numeric) || shortens()))
+            || (mark == ';' && last.ends_with(is_greek))
+            || (matches!(mark, ':' | ';') && NAMED.is_match(text))
+        {
+            continue;
+        }
+        report.add(
+            Id::HeadingPunctuation,
+            heading.offset + words.len(),
+            format!("the heading ends with {mark}"),
+            format!("delete the {mark}"),
+        );
+    }
+}
+
+/// Return whether `letter` is a Greek one, after which `;` is a question mark.
+fn is_greek(letter: char) -> bool {
+    matches!(letter, '\u{370}'..='\u{3ff}' | '\u{1f00}'..='\u{1fff}')
+}
+
+/// Check that each section holds something before the next heading of its level or of a higher one.
+/// The last section of the page may be filled by a site, a heading that opens it is its title, and
+/// one with a link leads to the text.
+fn empty_sections(page: &Page, report: &mut Report) {
+    let title = page.first.as_ref().map(|first| first.offset);
+    for pair in page.headings.windows(2) {
+        let [heading, next] = pair else { continue };
+        if !(heading.top && next.top) || next.level > heading.level {
+            continue;
+        }
+        let source = &page.source;
+        let lines = source.line_of(heading.end) + 1..source.line_of(next.offset);
+        let empty = source.lines[lines].iter().all(|range| {
+            let line = &source.text[range.clone()];
+            let defined = &source.defined;
+            let own = defined.binary_search_by_key(&range.start, |defined| defined.offset);
+            line.trim().is_empty()
+                || RULE.is_match(line)
+                || own.is_ok_and(|own| {
+                    let own = &defined[own];
+                    own.label.starts_with('^') || source.leads(own)
+                })
+        });
+        let span = heading.offset..heading.end;
+        let link = page
+            .links
+            .partition_point(|link| link.span.start < span.start);
+        // `::: module.name` brings in the documentation of this module.
+        let filled = heading.text.contains(char::from(HIDDEN))
+            || heading.text.trim_start().starts_with(":::")
+            || (heading.level == 1 && title == Some(heading.offset))
+            || page
+                .links
+                .get(link)
+                .is_some_and(|link| span.contains(&link.span.start));
+        if empty && !filled && !VERSION.is_match(&heading.text) {
+            report.add(
+                Id::SectionEmpty,
+                heading.offset,
+                format!(
+                    "nothing is written between this heading and the next one, on line {}",
+                    page.source.line_of(next.offset) + 1
+                ),
+                "write the section, or delete its heading",
+            );
+        }
+    }
+}
+
+/// Check that no heading is all in bold. One in italics may be the title of a work or the name of a
+/// species.
+fn covered(page: &Page, report: &mut Report) {
+    for heading in page.headings.iter().filter(|heading| heading.top) {
+        let Some(range) = &heading.covered else {
+            continue;
+        };
+        let marks = &page.source.text[range.start..range.start + 2];
+        let fix = if marks.starts_with('_') {
+            format!("delete the {marks} around it, or put it between backticks if it is code")
+        } else {
+            format!("delete the {marks} around it")
+        };
+        report.add(
+            Id::HeadingBold,
+            range.start,
+            "the whole heading is in bold",
+            fix,
+        );
     }
 }

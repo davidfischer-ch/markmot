@@ -1,0 +1,2 @@
+[check.folder-link]
+folders = ["docs/en", "docs/fr", "./internal/"]

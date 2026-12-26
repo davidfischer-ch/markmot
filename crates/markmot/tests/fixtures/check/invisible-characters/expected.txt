@@ -1,0 +1,6 @@
+input.md:1:10: invisible-characters: nobody sees the character that is here: U+200B, a zero width space; fix: delete it, or write &#x200B; if the page needs it
+input.md:3:14: invisible-characters: nobody sees the character that is here: U+00AD, a soft hyphen; fix: delete it, or write &#xAD; if the page needs it
+input.md:5:10: invisible-characters: nobody sees the character that is here: U+200E, a direction mark; fix: delete it, or write &#x200E; if the page needs it
+input.md:7:4: invisible-characters: nobody sees the character that is here: U+200B, a zero width space; fix: delete it, or write &#x200B; if the page needs it
+input.md:9:4: invisible-characters: nobody sees the character that is here: U+200B, a zero width space; fix: delete it, or write &#x200B; if the page needs it
+input.md:11:14: invisible-characters: nobody sees the character that is here: U+200D, a zero width joiner; fix: delete it, or write &#x200D; if the page needs it

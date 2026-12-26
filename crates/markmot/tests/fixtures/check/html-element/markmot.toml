@@ -1,0 +1,2 @@
+[check.html-element]
+allow = ["br", "Details", "summary"]

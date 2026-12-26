@@ -1,0 +1,5 @@
+./docs/en/index.md:3:5: folder-link: this link leads to docs/fr, and the pages of docs/en must not link there; fix: link to a page of docs/en, or delete the link
+./docs/en/index.md:3:49: folder-link: this link leads to internal, and the pages of docs/en must not link there; fix: link to a page of docs/en, or delete the link
+./docs/en/index.md:4:1: folder-link: this link leads to internal, and the pages of docs/en must not link there; fix: link to a page of docs/en, or delete the link
+./docs/fr/horaires.md:5:6: folder-link: this link leads to docs/en, and the pages of docs/fr must not link there; fix: link to a page of docs/fr, or delete the link
+./internal/notes.md:3:5: folder-link: this link leads to docs/en, and the pages of internal must not link there; fix: link to a page of internal, or delete the link

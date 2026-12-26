@@ -1,0 +1,1 @@
+input.md:3:4: contents-outdated: this table of contents does not have the heading "Où acheter" of line 11; fix: add an entry [Où acheter](#où-acheter)

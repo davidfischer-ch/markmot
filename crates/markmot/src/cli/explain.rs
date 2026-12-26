@@ -64,6 +64,7 @@ fn description(check: &Check) -> String {
         ByDefault::OnMkDocs => {
             "It is on by default on the pages of a MkDocs site without pymdownx.magiclink."
         }
+        ByDefault::WithSettings => "It runs once markmot.toml has its settings.",
     };
     let indented = |page: &str| -> String {
         page.lines()
@@ -73,8 +74,14 @@ fn description(check: &Check) -> String {
             })
             .collect()
     };
+    let settings = check.settings.map_or_else(String::new, |settings| {
+        format!(
+            "The settings of this example, in markmot.toml:\n\n{}\n",
+            indented(settings)
+        )
+    });
     format!(
-        "{}{code}: {}. {default}\n\n{}\n\nWith the mistake:\n\n{}\nCorrected:\n\n{}",
+        "{}{code}: {}. {default}\n\n{}\n\n{settings}With the mistake:\n\n{}\nCorrected:\n\n{}",
         check.name,
         check.summary,
         check.reason,

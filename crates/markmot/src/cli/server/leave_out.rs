@@ -276,7 +276,15 @@ mod tests {
 
     /// Return the page `text` once its last mistake is left out, `None` when no comment works.
     fn left_out(text: &str) -> Option<String> {
-        let layout = Layout::default();
+        left_out_with(text, Checks::default())
+    }
+
+    /// Return the same with the mistakes that `checks` finds.
+    fn left_out_with(text: &str, checks: Checks) -> Option<String> {
+        let layout = Layout {
+            checks,
+            ..Layout::default()
+        };
         let find = |text: &str| check(text, &layout.checks, &layout.flavor);
         let findings = find(text);
         let finding = findings.last().unwrap();
@@ -336,6 +344,23 @@ mod tests {
                 Some(after.as_str()),
                 "{before:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_comment_goes_above_a_definition() {
+        let comment = "<!-- markmot-ignore definition-unused -->";
+        for (before, after) in [
+            (
+                "a [b]\n\n[b]: c\n[d]: e\n",
+                "a [b]\n\n[b]: c\nCOMMENT\n\n[d]: e\n",
+            ),
+            ("a\n\n[d]:\n  e\n\nf\n", "a\n\nCOMMENT\n\n[d]:\n  e\n\nf\n"),
+            ("> a\n>\n> [d]: e\n", "> a\n>\n> COMMENT\n>\n> [d]: e\n"),
+        ] {
+            let checks = Checks::default().enable("definition-unused").unwrap();
+            let after = after.replace("COMMENT", comment);
+            assert_eq!(left_out_with(before, checks), Some(after), "{before:?}");
         }
     }
 

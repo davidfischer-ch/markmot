@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::anchors::Anchors;
 use super::page::Page;
-use super::{Checks, Finding, blocks, files, findings, nav};
+use super::{Checks, Finding, blocks, files, findings, folders, nav};
 use crate::Flavor;
 use crate::check::catalog::Id;
 use crate::flavor::{SITE_FILES, Site};
@@ -266,6 +266,7 @@ impl<F: Files> Repository<F> {
         flavor: &Flavor,
     ) -> Vec<Finding> {
         findings(text, checks, flavor, |page, report| {
+            folders::headings(page, path, report);
             files::check(page, path, self, report);
         })
     }

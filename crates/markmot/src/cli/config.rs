@@ -7,7 +7,7 @@
 //! it is a regular file, under the last folder of its search when there is one. No error quotes a
 //! line of one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fmt, fs};
@@ -20,7 +20,7 @@ use super::{disk, pages};
 use crate::flavor::SITE_FILES;
 use crate::{
     BYTE_ORDER_MARK, Bullet, Check, Checks, Flavor, HeadingGap, LineWidth, SettingError, Settings,
-    SiteConfig, SiteError, UnknownCheck,
+    SiteConfig, SiteError, UnknownCheck, WrongSetting,
 };
 
 /// The file holding settings alone.
@@ -71,9 +71,10 @@ struct Table {
     check: Option<CheckTable>,
 }
 
-/// The checks a settings file turns on and off, by their names or their codes.
+/// The checks a settings file turns on and off, by their names or their codes, and the settings of
+/// those that need some, by their names.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct CheckTable {
     /// Those turned on.
     #[serde(default)]
@@ -81,6 +82,56 @@ struct CheckTable {
     /// Those turned off.
     #[serde(default)]
     disable: Vec<Spanned<String>>,
+    /// `[check.html-element]`.
+    html_element: Option<HtmlElement>,
+    /// `[check.page-headings]`.
+    page_headings: Option<PageHeadings>,
+    /// `[check.name-spelling]`.
+    name_spelling: Option<NameSpelling>,
+    /// `[check.word-forbidden]`.
+    word_forbidden: Option<WordForbidden>,
+    /// `[check.folder-link]`.
+    folder_link: Option<FolderLink>,
+}
+
+/// The settings of `html-element`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HtmlElement {
+    /// The elements that raw HTML may have.
+    allow: Spanned<Vec<Spanned<String>>>,
+}
+
+/// The settings of `page-headings`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageHeadings {
+    /// The headings of each folder or page.
+    paths: BTreeMap<Spanned<String>, Vec<Spanned<String>>>,
+}
+
+/// The settings of `name-spelling`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameSpelling {
+    /// The names, with their capitals.
+    names: Spanned<Vec<Spanned<String>>>,
+}
+
+/// The settings of `word-forbidden`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WordForbidden {
+    /// The words to avoid.
+    words: Spanned<Vec<Spanned<String>>>,
+}
+
+/// The settings of `folder-link`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderLink {
+    /// The folders whose pages do not link to each other.
+    folders: Spanned<Vec<Spanned<String>>>,
 }
 
 /// A `pyproject.toml`, the tables of other tools left out.
@@ -174,12 +225,14 @@ pub(crate) struct Place {
 }
 
 /// What a settings file gives.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Given {
     /// The settings of the formatter.
     choices: Choices,
     /// The checks to run.
     checks: Checks,
+    /// The folder its file was found in.
+    folder: PathBuf,
 }
 
 /// What a site file gives.
@@ -265,9 +318,11 @@ impl Layouts {
                 flavor = flavor.outside_site();
             }
         }
+        // The settings are in a folder above the page: a page with a path has one of text there.
+        let holding = disk::within(root, &given.folder).unwrap_or_default();
         Ok(Layout {
             settings: self.choices.over(given.choices.over(Settings::default())),
-            checks: given.checks,
+            checks: given.checks.in_folder(&holding),
             flavor,
             root: root.to_path_buf(),
             site: place,
@@ -333,6 +388,15 @@ fn given_in(folder: &Path, top: Option<&Path>) -> Result<Option<Given>, Broken> 
         .transpose()
 }
 
+/// Return the checks that `text`, a `markmot.toml`, turns on, off and sets.
+#[cfg(test)]
+pub(crate) fn checks_in(text: &str) -> Checks {
+    let path = Path::new(OWN_FILE);
+    given_by(toml::from_str(text).unwrap(), path, text)
+        .unwrap()
+        .checks
+}
+
 /// Return the error of the file at `path`, whose `text` TOML reads up to `error`.
 fn wrong_toml(path: &Path, text: &str, error: &toml::de::Error) -> Broken {
     let offset = error.span().map(|span| span.start);
@@ -358,19 +422,33 @@ fn given_by(table: Table, path: &Path, text: &str) -> Result<Given, Broken> {
         .map(|table| checks_of(&table, path, text))
         .transpose()?
         .unwrap_or_default();
-    Ok(Given { choices, checks })
+    Ok(Given {
+        choices,
+        checks,
+        folder: pages::folder_of(path).to_path_buf(),
+    })
 }
 
 /// Return the checks `table` turns on and off, read from the file at `path` holding `text`.
 fn checks_of(table: &CheckTable, path: &Path, text: &str) -> Result<Checks, Broken> {
-    let CheckTable { enable, disable } = table;
+    let CheckTable {
+        enable, disable, ..
+    } = table;
     let named = |name: &Spanned<String>| Check::named(name.get_ref());
     let unknown = |error: &UnknownCheck| format!("{error}; markmot explain lists the checks");
-    let mut checks = Checks::default();
+    let mut checks = settings_of(table).map_err(|wrong| {
+        let offset = Some(wrong.offset);
+        Broken::at(path, text, offset, wrong.error)
+    })?;
     for name in enable {
         checks = checks
             .enable(name.get_ref())
             .map_err(|error| wrong_check(name, unknown(&error), path, text))?;
+        if let Some(check) = named(name).filter(|check| !checks.has_settings_of(check)) {
+            let name_of = check.name;
+            let reason = format!("{name_of} needs settings; markmot explain {name_of} shows them");
+            return Err(wrong_check(name, reason, path, text));
+        }
     }
     for name in disable {
         if enable.iter().any(|enabled| named(enabled) == named(name)) {
@@ -380,6 +458,62 @@ fn checks_of(table: &CheckTable, path: &Path, text: &str) -> Result<Checks, Brok
         checks = checks
             .disable(name.get_ref())
             .map_err(|error| wrong_check(name, unknown(&error), path, text))?;
+    }
+    Ok(checks)
+}
+
+/// A setting that a check does not take, and its place in the file.
+struct Misplaced {
+    /// Where it is.
+    offset: usize,
+    /// What is wrong.
+    error: WrongSetting,
+}
+
+/// Return the texts of `list`.
+fn texts(list: &[Spanned<String>]) -> Vec<&str> {
+    list.iter().map(|text| text.get_ref().as_str()).collect()
+}
+
+/// Return the checks with the settings that `table` gives to those that need some.
+fn settings_of(table: &CheckTable) -> Result<Checks, Misplaced> {
+    // The place of an error is that of the wrong value of `list`, or `whole` for all of it.
+    let at = |whole: usize, list: &[Spanned<String>], error: WrongSetting| Misplaced {
+        offset: error
+            .index()
+            .map_or(whole, |index| list[index].span().start),
+        error,
+    };
+    let of =
+        |list: &Spanned<Vec<Spanned<String>>>, error| at(list.span().start, list.get_ref(), error);
+    let mut checks = Checks::default();
+    if let Some(HtmlElement { allow }) = &table.html_element {
+        checks = checks
+            .allow_elements(&texts(allow.get_ref()))
+            .map_err(|error| of(allow, error))?;
+    }
+    let paths = table.page_headings.iter().flat_map(|table| &table.paths);
+    let mut paths: Vec<_> = paths.collect();
+    paths.sort_by_key(|(place, _)| place.span().start);
+    for (place, headings) in paths {
+        checks = checks
+            .require_headings(place.get_ref(), &texts(headings))
+            .map_err(|error| at(place.span().start, headings, error))?;
+    }
+    if let Some(NameSpelling { names }) = &table.name_spelling {
+        checks = checks
+            .spell_names(&texts(names.get_ref()))
+            .map_err(|error| of(names, error))?;
+    }
+    if let Some(WordForbidden { words }) = &table.word_forbidden {
+        checks = checks
+            .forbid_words(&texts(words.get_ref()))
+            .map_err(|error| of(words, error))?;
+    }
+    if let Some(FolderLink { folders }) = &table.folder_link {
+        checks = checks
+            .keep_apart(&texts(folders.get_ref()))
+            .map_err(|error| of(folders, error))?;
     }
     Ok(checks)
 }

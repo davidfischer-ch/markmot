@@ -9,6 +9,9 @@
 //!
 //! `tests/fixtures/repository/<case>/` is a repository of its own: `expected.txt` holds the lines
 //! `markmot check` prints for all its pages and for its `mkdocs.yml`.
+//!
+//! A case of either kind that holds a `markmot.toml` is checked by the command itself, run in its
+//! folder: on `input.md`, or on every page of a repository.
 
 #![expect(clippy::unwrap_used, reason = "a failed step of a test is a panic")]
 
@@ -30,18 +33,26 @@ const REPOSITORY: &str = "repository";
 /// The file of a site.
 const SITE: &str = "mkdocs.yml";
 
+/// The file of the settings.
+const SETTINGS: &str = "markmot.toml";
+
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut trials = Vec::new();
-    for case in folders(&root.join(CHECKED)) {
-        let name = case.strip_prefix(&root).unwrap().display().to_string();
-        trials.push(Trial::test(name, move || finds_what_is_expected(&case)));
-    }
-    for case in folders(&root.join(REPOSITORY)) {
-        let name = case.strip_prefix(&root).unwrap().display().to_string();
-        trials.push(Trial::test(name, move || {
-            finds_what_is_expected_in_a_repository(&case)
-        }));
+    for (kind, path, finds) in [
+        (CHECKED, "input.md", finds_what_is_expected as Finds),
+        (REPOSITORY, ".", finds_what_is_expected_in_a_repository),
+    ] {
+        for case in folders(&root.join(kind)) {
+            let name = case.strip_prefix(&root).unwrap().display().to_string();
+            trials.push(Trial::test(name, move || {
+                if case.join(SETTINGS).exists() {
+                    the_command_finds_what_is_expected(&case, path)
+                } else {
+                    finds(&case)
+                }
+            }));
+        }
     }
     let formatted = folders(&root)
         .into_iter()
@@ -61,6 +72,9 @@ fn main() {
     }
     libtest_mimic::run(&Arguments::from_args(), trials).exit();
 }
+
+/// The check of a case.
+type Finds = fn(&Path) -> Result<(), Failed>;
 
 /// Return the settings the cases run with beside the defaults, each under its name.
 fn variants() -> Vec<(String, Settings)> {
@@ -131,6 +145,59 @@ fn finds_what_is_expected(case: &Path) -> Result<(), Failed> {
         .map(|finding| format!("input.md:{finding}\n"))
         .collect();
     same_text(&expected, &lines.concat())
+}
+
+/// Check that `markmot check` prints what a case expects for the page or the folder `path` of it,
+/// with the settings of the case.
+#[cfg(feature = "cli")]
+fn the_command_finds_what_is_expected(case: &Path, path: &str) -> Result<(), Failed> {
+    // A folder of its own: in this repository, it is one of tests, whose links may be wrong.
+    let name = case.file_name().unwrap_or_default();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fixtures");
+    let folder = folder.join(name);
+    if folder.exists() {
+        fs::remove_dir_all(&folder)?;
+    }
+    fs::create_dir_all(folder.join(".git"))?;
+    copy(case, &folder)?;
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_markmot"));
+    let output = command
+        .args(["check", path])
+        .current_dir(&folder)
+        .output()?;
+    let expected = fs::read_to_string(case.join("expected.txt"))?;
+    same_text(&expected, &String::from_utf8(output.stdout)?)?;
+    let code = i32::from(!expected.is_empty());
+    if output.status.code() == Some(code) {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).into_owned().into())
+}
+
+/// Copy what the folder `from` holds into the folder `to`.
+#[cfg(feature = "cli")]
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let copied = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            fs::create_dir_all(&copied)?;
+            copy(&entry.path(), &copied)?;
+        } else {
+            fs::copy(entry.path(), copied)?;
+        }
+    }
+    Ok(())
+}
+
+/// Only the command reads a settings file.
+#[cfg(not(feature = "cli"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same type as with the command"
+)]
+fn the_command_finds_what_is_expected(_case: &Path, _path: &str) -> Result<(), Failed> {
+    Ok(())
 }
 
 /// The files of a case that is a repository.
