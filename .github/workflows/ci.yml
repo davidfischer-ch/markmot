@@ -33,6 +33,7 @@ jobs:
       - run: cargo +1.100.1 test --doc --locked
       - run: cargo deny check
       - run: cargo +1.100.1 run --quiet --locked -p markmot -- fmt --diff docs editors *.md
+      - run: cargo +1.100.1 run --quiet --locked -p markmot -- check docs editors *.md
 
   test:
     runs-on: ${{ matrix.os }}

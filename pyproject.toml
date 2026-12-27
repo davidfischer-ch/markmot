@@ -26,6 +26,7 @@ classifiers = [
 ]
 
 [project.urls]
+Documentation = 'https://davidfischer-ch.github.io/markmot/'
 Repository = 'https://github.com/davidfischer-ch/markmot'
 
 [project.scripts]

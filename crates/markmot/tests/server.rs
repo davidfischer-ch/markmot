@@ -446,10 +446,11 @@ fn a_mistake_links_to_a_section_of_the_documentation() {
     let mistakes = editor.mistakes();
     let link = mistakes[0]["codeDescription"]["href"].as_str().unwrap();
     let (page, anchor) = link.split_once('#').unwrap();
-    let (_, page) = page.split_once("/blob/main/").unwrap();
-    let page = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(page);
+    let page = page
+        .strip_prefix("https://davidfischer-ch.github.io/markmot/")
+        .unwrap()
+        .trim_end_matches('/');
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../docs/{page}.md"));
     let is_there = fs::read_to_string(page).unwrap().lines().any(|line| {
         let title = line.strip_prefix("## ").unwrap_or_default();
         title.to_lowercase().replace(' ', "-") == anchor

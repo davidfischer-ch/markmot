@@ -218,11 +218,11 @@ markmot is built with.
 
 [Apache 2.0]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-APACHE
 [Contributing]: https://github.com/davidfischer-ch/markmot/blob/main/CONTRIBUTING.md
-[Editors]: https://github.com/davidfischer-ch/markmot/blob/main/docs/editors.md
-[Find mistakes]: https://github.com/davidfischer-ch/markmot/blob/main/docs/check.md
+[Editors]: https://davidfischer-ch.github.io/markmot/editors/
+[Find mistakes]: https://davidfischer-ch.github.io/markmot/check/
 [MIT]: https://github.com/davidfischer-ch/markmot/blob/main/LICENSE-MIT
-[Run markmot automatically]: https://github.com/davidfischer-ch/markmot/blob/main/docs/automate.md
+[Run markmot automatically]: https://davidfischer-ch.github.io/markmot/automate/
 [Security]: https://github.com/davidfischer-ch/markmot/blob/main/SECURITY.md
-[The Python package]: https://github.com/davidfischer-ch/markmot/blob/main/docs/python.md
-[The command]: https://github.com/davidfischer-ch/markmot/blob/main/docs/command.md
-[The style]: https://github.com/davidfischer-ch/markmot/blob/main/docs/style.md
+[The Python package]: https://davidfischer-ch.github.io/markmot/python/
+[The command]: https://davidfischer-ch.github.io/markmot/command/
+[The style]: https://davidfischer-ch.github.io/markmot/style/

@@ -1,0 +1,56 @@
+# The site https://davidfischer-ch.github.io/markmot/, published by .github/workflows/site.yml.
+site_name: markmot
+site_url: https://davidfischer-ch.github.io/markmot/
+site_description: A Markdown formatter whose lists render the same on GitHub, GitLab and MkDocs.
+repo_url: https://github.com/davidfischer-ch/markmot
+repo_name: davidfischer-ch/markmot
+
+theme:
+  name: material
+  logo: images/icon.svg
+  favicon: images/icon.svg
+  font: false  # The fonts of the reader's system: nothing is asked of Google.
+  features:
+    - content.code.copy
+    - navigation.footer
+    - navigation.top
+  palette:
+    - media: '(prefers-color-scheme: light)'
+      scheme: default
+      primary: brown
+      accent: deep orange
+      toggle:
+        icon: material/weather-night
+        name: Dark mode
+    - media: '(prefers-color-scheme: dark)'
+      scheme: slate
+      primary: brown
+      accent: deep orange
+      toggle:
+        icon: material/weather-sunny
+        name: Light mode
+
+markdown_extensions:
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.snippets:
+      check_paths: true
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - The command: command.md
+  - The style: style.md
+  - What is left as written: exceptions.md
+  - Find mistakes: check.md
+  - Run it automatically: automate.md
+  - Editors: editors.md
+  - Python: python.md
+  - Changelog: https://github.com/davidfischer-ch/markmot/blob/main/CHANGELOG.md
+  - Contributing: https://github.com/davidfischer-ch/markmot/blob/main/CONTRIBUTING.md
+
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn

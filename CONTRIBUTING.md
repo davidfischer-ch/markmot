@@ -50,6 +50,20 @@ python scripts/licences.py
 ```
 
 
+## The site
+
+[The site](https://davidfischer-ch.github.io/markmot/) is made of `README.md` and `docs/`, with
+MkDocs. You need Python 3.14. This shows it on your computer, at the address it prints:
+
+```sh
+pip install --require-hashes -r requirements.docs.txt
+mkdocs serve
+```
+
+Before you send a change, run `mkdocs build --strict`: it stops at a broken link.
+In `README.md`, link to the pages of the site, because crates.io and PyPI also show that file.
+
+
 ## The VS Code extension
 
 It is in `editors/vscode`, and you need Node.js 24.5 or later. Run this in that folder:

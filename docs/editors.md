@@ -21,8 +21,8 @@ The command `markmot server` is a language server. Your editor runs it, and you 
 | [Another]      | Everything, if the editor supports language servers |
 
 The extension for VS Code already contains markmot. For the other editors,
-[install markmot](../README.md#install) first. The editor must find the command `markmot`.
-If it does not, write the full path of the command in the settings below.
+[install markmot](https://davidfischer-ch.github.io/markmot/#install) first. The editor must find
+the command `markmot`. If it does not, write the full path of the command in the settings below.
 
 
 ## Neovim
@@ -108,7 +108,8 @@ To format each page when you save it, open your `.sublime-project` file and add 
 }
 ```
 
-This setting is for every language of the project, not only for Markdown.
+This setting is for every language of the project, not only for Markdown. The page is formatted when
+you save it with `Ctrl+S` (`Cmd+S` on macOS), and not with the menu File > Save.
 
 
 ## Zed
@@ -136,8 +137,8 @@ inside it is not used.
 You need VS Code 1.91 or later. You do not have to install markmot: it is in the extension.
 
 The extension is not on the Marketplace yet.
-[Contributing](../CONTRIBUTING.md#the-vs-code-extension) explains how to build it.
-Then run this in `editors/vscode`, with the name of the file you built:
+[Contributing](https://github.com/davidfischer-ch/markmot/blob/main/CONTRIBUTING.md#the-vs-code-extension)
+explains how to build it. Then run this in `editors/vscode`, with the name of the file you built:
 
 ```sh
 code --install-extension markmot-linux-x64.vsix

@@ -55,8 +55,7 @@ const LANGUAGE: &str = "markdown";
 /// The kind of the actions offered.
 const QUICK_FIX: &str = "quickfix";
 /// The page that describes the checks, at the section that lists them.
-const CHECKS_PAGE: &str =
-    "https://github.com/davidfischer-ch/markmot/blob/main/docs/check.md#the-checks";
+const CHECKS_PAGE: &str = "https://davidfischer-ch.github.io/markmot/check/#the-checks";
 /// The files a change of which changes how the pages are formatted and checked: the settings, the
 /// lists of git, and the pages that links lead to.
 const WATCHED: [&str; 2] = [

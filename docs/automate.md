@@ -1,7 +1,8 @@
 # Run markmot automatically
 
 Copy an example into your repository. For an AI agent or pre-commit,
-[install markmot](../README.md#install) first. The GitHub and GitLab checks install it themselves.
+[install markmot](https://davidfischer-ch.github.io/markmot/#install) first. The GitHub and GitLab
+checks install it themselves.
 
 | To format                         | Use                                                                   |
 |-----------------------------------|-----------------------------------------------------------------------|
@@ -11,9 +12,9 @@ Copy an example into your repository. For an AI agent or pre-commit,
 To refuse a page that is not formatted or has a mistake, add a check in [GitHub Actions] or [GitLab
 CI].
 
-Your [settings](../README.md#settings) stay in `markmot.toml` or `pyproject.toml`.
-All the tools below use them. In the commands, replace `docs README.md` with your own folders and
-files.
+Your [settings](https://davidfischer-ch.github.io/markmot/#settings) stay in `markmot.toml` or
+`pyproject.toml`. All the tools below use them. In the commands, replace `docs README.md` with your
+own folders and files.
 
 
 ## Claude Code
