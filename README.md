@@ -38,7 +38,7 @@ The agent then reads what is left to correct, and corrects it:
 
 ```text
 Correct the mistakes in the text you have just written, and leave the others:
-/home/me/site/docs/trip.md:7:1: image-description: the image has no description; fix: write between the brackets what it shows
+/site/docs/trip.md:7:1: image-description: the image has no description; fix: write between the brackets what it shows
 ```
 
 [Run markmot automatically] has the settings to copy for Claude Code, Codex, Cursor, Gemini CLI and
