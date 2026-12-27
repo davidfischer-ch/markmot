@@ -83,11 +83,13 @@ markmot keeps what these sites need:
 
 ## Install
 
-markmot is not on crates.io or PyPI yet. Install the command from GitHub, with Rust 1.97 or later:
-
 ```sh
-cargo install --locked --git https://github.com/davidfischer-ch/markmot markmot
+uv tool install markmot          # ready to run, with uv
+pip install markmot              # ready to run, with Python 3.14 or later
+cargo install --locked markmot   # built on your computer, with Rust 1.97 or later
 ```
+
+The extension for VS Code contains markmot: [Editors] explains how to install it.
 
 
 ## Use
@@ -188,7 +190,7 @@ The command comes with the crate. To use the library alone, turn the default fea
 
 ```toml
 [dependencies]
-markmot = { git = "https://github.com/davidfischer-ch/markmot", default-features = false }
+markmot = { version = "0.1", default-features = false }
 ```
 
 

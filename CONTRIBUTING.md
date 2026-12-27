@@ -90,15 +90,21 @@ The crate and the extension have the same version. For the extension, run
 
 ## Publish the extension
 
-A tag such as `0.1.0` publishes the extension to the Visual Studio Marketplace and to
-[Open VSX](https://open-vsx.org/), with `.github/workflows/release.yml`. These have to exist before
-the first tag:
+A tag such as `0.1.0` publishes the extension to the Visual Studio Marketplace, with
+`.github/workflows/release.yml`. These have to exist before the first tag:
 
 * On the Marketplace, the publisher `davidfischer-ch`, with a [Trusted Publishing policy].
   The policy names the repository, the workflow `release.yml` and the environment `marketplace`.
-* On Open VSX, the namespace `davidfischer-ch`, [created with a token][Open VSX].
-* On GitHub, the environments `marketplace` and `open-vsx`. Both are limited to the tags `[0-9]*`.
-  The secret `OVSX_PAT` of `open-vsx` holds the token of Open VSX.
+* On GitHub, the environment `marketplace`, limited to the tags `[0-9]*`.
+
+The workflow can also publish to [Open VSX](https://open-vsx.org/), where VSCodium finds its
+extensions. This is off until these exist:
+
+* On Open VSX, an account that has [signed the Publisher Agreement][Open VSX]. The workflow creates
+  the namespace `davidfischer-ch`.
+* On GitHub, the environment `open-vsx`, limited to the same tags. Its secret `OVSX_PAT` holds the
+  token of Open VSX.
+* On GitHub, the variable `OPEN_VSX` of the repository, with the value `true`.
 
 
 ## Add a case

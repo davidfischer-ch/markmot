@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = false  # It goes to PyPI, as the package `markmot`.
 readme = "../../README.md"
 # What the source distribution takes of this folder, its Python package aside (`pyproject.toml`).
 include = ["/src/**/*.rs"]

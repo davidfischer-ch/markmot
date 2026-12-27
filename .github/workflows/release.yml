@@ -1,5 +1,6 @@
 # Builds the Python packages and those of the VS Code extension. On a tag such as 0.1.0, publishes
-# them to PyPI, the Visual Studio Marketplace and Open VSX, and the crate to crates.io.
+# them to PyPI, the Visual Studio Marketplace and, when it is on, Open VSX, and the crate to
+# crates.io.
 name: Release
 
 on:
@@ -190,8 +191,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx vsce publish --oidc --skip-duplicate --packagePath packages/*.vsix
 
+  # Runs once the variable OPEN_VSX of the repository is `true`: the account has to exist first.
   open-vsx:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && vars.OPEN_VSX == 'true'
     needs: [ci, version, wheel, sdist, vscode]
     runs-on: ubuntu-latest
     environment: open-vsx
@@ -211,15 +213,20 @@ jobs:
           path: editors/vscode/packages
           merge-multiple: true
       - run: npm ci --ignore-scripts
-      # TODO: trust this workflow on Open VSX once the extension exists, and drop the token.
+      # TODO: once the extension exists, drop this step, trust this workflow on Open VSX, and drop
+      # the token.
+      - run: npx ovsx create-namespace davidfischer-ch
+        continue-on-error: true  # The namespace is there from the second run on.
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
       - run: npx ovsx publish --skip-duplicate --packagePath packages/*.vsix
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
-  # A version of PyPI or crates.io is for good: both wait for the registries that can still fail.
+  # A version of PyPI or crates.io is for good: both wait for the Marketplace, which can still fail.
   pypi:
     if: github.event_name == 'push'
-    needs: [marketplace, open-vsx]
+    needs: marketplace
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -234,7 +241,7 @@ jobs:
 
   crates-io:
     if: github.event_name == 'push'
-    needs: [marketplace, open-vsx]
+    needs: marketplace
     runs-on: ubuntu-latest
     environment: crates-io
     steps:

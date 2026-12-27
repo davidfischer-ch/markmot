@@ -9,8 +9,6 @@ rust-version = "1.97"
 license = "MIT OR Apache-2.0"
 homepage = "https://davidfischer-ch.github.io/markmot/"
 repository = "https://github.com/davidfischer-ch/markmot"
-# Until the first release: `cargo publish` refuses the crate.
-publish = false
 
 [workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

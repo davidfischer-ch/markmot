@@ -218,7 +218,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: cargo install --locked --git https://github.com/davidfischer-ch/markmot markmot
+      - run: cargo install --locked markmot
       - run: markmot fmt --diff docs README.md
       - run: markmot check docs README.md
 ```
@@ -235,7 +235,7 @@ Add this job to `.gitlab-ci.yml`:
 markmot:
   image: rust:1.97
   script:
-    - cargo install --locked --git https://github.com/davidfischer-ch/markmot markmot
+    - cargo install --locked markmot
     - markmot fmt --diff docs README.md
     - markmot check docs README.md
 ```

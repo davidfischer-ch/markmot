@@ -6,11 +6,10 @@ file.
 
 ## Install
 
-It is not on PyPI yet. Install it from a clone of the repository, with Python 3.14 or later and Rust
-1.97 or later:
+You need Python 3.14 or later:
 
 ```sh
-pip install .
+pip install markmot
 ```
 
 This installs the command `markmot` too.
