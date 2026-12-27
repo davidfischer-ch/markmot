@@ -166,7 +166,10 @@ fn the_command_finds_what_is_expected(case: &Path, path: &str) -> Result<(), Fai
         .current_dir(&folder)
         .output()?;
     let expected = fs::read_to_string(case.join("expected.txt"))?;
-    same_text(&expected, &String::from_utf8(output.stdout)?)?;
+    // The paths are those of the system.
+    let found = String::from_utf8(output.stdout)?;
+    let found = found.replace(std::path::MAIN_SEPARATOR, "/");
+    same_text(&expected, &found)?;
     let code = i32::from(!expected.is_empty());
     if output.status.code() == Some(code) {
         return Ok(());

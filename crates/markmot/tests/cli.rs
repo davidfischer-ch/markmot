@@ -1135,7 +1135,7 @@ fn a_pyproject_gives_its_settings_to_a_check() {
     file(&root, "site/docs/a.md", "# A\n\nSimply go.\n");
     file(&root, "docs/a.md", "# A\n\nSimply go.\n");
     let output = check(&["."], &root);
-    let found = stdout(&output);
+    let found = stdout(&output).replace('\\', "/");
     let names: Vec<&str> = found
         .lines()
         .map(|line| line.split("; ").next().unwrap())
