@@ -62,15 +62,22 @@ def test_the_version_is_the_one_of_the_crate() -> None:
 
 
 def test_the_page_of_the_package_links_outside_the_repository() -> None:
-    """An index shows the README alone, and one address of the repository serves every page."""
+    """An index shows the README alone: its links lead to the site and to the repository."""
     repository = workspace_package()['repository']
+    site = workspace_package()['homepage']
     metadata = importlib.metadata.metadata('markmot')
-    assert metadata.get_all('Project-URL') == [f'Repository, {repository}']
+    assert metadata.get_all('Project-URL') == [
+        f'Documentation, {site}',
+        f'Repository, {repository}',
+    ]
     page = re.sub(r'(?ms)^```.*?^```$', '', metadata.get_payload())
     links = re.findall(r'\]\(([^)\s]+)\)', page) + re.findall(r'(?m)^\[[^\]]+\]: (\S+)$', page)
     assert [link for link in links if not link.startswith(('https://', '#'))] == []
     files = [link.removeprefix(f'{repository}/blob/main/') for link in links if repository in link]
+    pages = [link.removeprefix(site).strip('/') for link in links if link.startswith(site)]
     assert files
+    assert pages
+    files += [f'docs/{page}.md' for page in pages]
     assert [file for file in files if not (ROOT / file).is_file()] == []
 
 
