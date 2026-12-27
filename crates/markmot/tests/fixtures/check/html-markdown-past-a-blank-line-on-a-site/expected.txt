@@ -1,0 +1,3 @@
+input.md:4:1: html-markdown: this Markdown is inside an HTML block and is shown as typed; fix: write it in HTML, or enable md_in_html in mkdocs.yml and add the attribute markdown to <details>, as in <details markdown>
+input.md:11:1: html-markdown: this Markdown is inside an HTML block and is shown as typed; fix: write it in HTML, or enable md_in_html in mkdocs.yml and add the attribute markdown to <div>, as in <div markdown>
+input.md:21:14: html-markdown: this Markdown is inside an HTML block and is shown as typed; fix: write it in HTML, or enable md_in_html in mkdocs.yml and add the attribute markdown to <div>, as in <div markdown>

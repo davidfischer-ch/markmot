@@ -1,0 +1,3 @@
+markdown_extensions:
+  - tables
+  - mdx_breakless_lists

@@ -177,6 +177,12 @@ pub(crate) fn is_attribute_list(line: &str) -> bool {
         .is_some_and(|found| found.end() == line.len())
 }
 
+/// Return whether `line` has an `attr_list` attribute list somewhere.
+pub(crate) fn holds_attribute_list(line: &str) -> bool {
+    line.match_indices('{')
+        .any(|(index, _)| ATTRIBUTE_LIST.is_match(&line[index..]))
+}
+
 /// Return the index past the `attr_list` attribute list opening at character `start` of `text`,
 /// whose characters open at `offsets`, or `None` when the brace opens none.
 fn attribute_list_end(text: &str, offsets: &[usize], start: usize) -> Option<usize> {

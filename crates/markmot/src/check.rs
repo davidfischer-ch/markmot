@@ -28,6 +28,7 @@ mod headings;
 mod ignore;
 mod links;
 mod look_alike;
+mod mkdocs;
 mod nav;
 mod page;
 mod repository;
@@ -207,6 +208,7 @@ fn findings(
         report.add(spot.id, spot.offset, spot.message, spot.fix);
     }
     blocks::check(&page, &mut report);
+    mkdocs::check(&page, &mut report);
     headings::check(&page, &mut report);
     links::check(&page, &mut report);
     look_alike::check(&page, &mut report);

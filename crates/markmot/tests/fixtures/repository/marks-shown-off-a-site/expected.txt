@@ -1,0 +1,4 @@
+CONTRIBUTING.md:3:1: marks-shown: GitHub and GitLab show !!! note as text; fix: write > [!NOTE] in its place, and start each line of its text with > and a space in place of the four spaces, the blank lines too
+CONTRIBUTING.md:10:1: marks-shown: GitHub and GitLab show !!! warning as text; fix: write > [!WARNING] in its place, and start each line of its text with > and a space in place of the four spaces, the blank lines too
+CONTRIBUTING.md:15:1: marks-shown: GitHub and GitLab show !!! danger as text; fix: write > [!NOTE] in its place, and start each line of its text with > and a space in place of the four spaces, the blank lines too
+README.md:3:1: marks-shown: GitHub and GitLab show !!! note as text; fix: write > [!NOTE] in its place, and start each line of its text with > and a space in place of the four spaces, the blank lines too

@@ -149,7 +149,8 @@ fn markdown_element_end(lines: &[&str]) -> Option<usize> {
 
 /// Return `lines` of raw HTML with their line structure kept: each line as written, but a line of
 /// text past `width`, where `Place::holds_lines` lets a line break in, broken at its spaces behind
-/// its own indentation when that leaves room (`LineWidth::filled`).
+/// its own indentation when that leaves room (`LineWidth::filled`). `attr_list` reads no attribute
+/// list on two lines: a line that has one stays whole.
 fn keep_lines(lines: &[&str], width: LineWidth) -> Vec<String> {
     let mut output = Vec::new();
     let mut place = Place::default();
@@ -160,7 +161,7 @@ fn keep_lines(lines: &[&str], width: LineWidth) -> Vec<String> {
         let Some(width) = width
             .filled(indent)
             .filter(|&width| line.trim_end().chars().count() > width)
-            .filter(|_| !held && !TAG.is_match(line))
+            .filter(|_| !held && !TAG.is_match(line) && !wrap::holds_attribute_list(line))
         else {
             output.push(line.to_owned());
             continue;

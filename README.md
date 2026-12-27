@@ -3,7 +3,7 @@
 <img src="https://raw.githubusercontent.com/davidfischer-ch/markmot/main/docs/images/logo.svg" alt="A marmot holding a page with a nested list" width="180">
 
 markmot formats Markdown files without changing how they render on GitHub and GitLab.
-It also writes lists the way MkDocs needs them.
+It also writes lists the way MkDocs needs them, and repairs those that MkDocs shows as text.
 
 It also finds mistakes, such as a code block that is never closed.
 
@@ -38,11 +38,15 @@ Pack the car:
 
 Now "its pegs" is under "the tent" everywhere.
 
+MkDocs also needs a blank line above a list. Without it, the list is shown as text: "Pack the car: -
+the tent - the stove". `markmot fmt` adds that line.
+
 
 ## Strengths
 
 * **Nested lists suit GitHub, GitLab and MkDocs.** markmot indents each level by four spaces, which
   all three understand.
+* **A list under a paragraph is a list on MkDocs too.** markmot adds the blank line it needs.
 * **A line break made with two spaces stays.** markmot keeps the two spaces, which GitHub, GitLab
   and MkDocs all understand.
 * **Link definitions stay where you wrote them.** A line such as `[map]: https://example.org` does
@@ -176,8 +180,8 @@ markmot = { git = "https://github.com/davidfischer-ch/markmot", default-features
 * **It does not visit websites.** It checks the links to the files of your repository, and not those
   to other sites.
 * **It corrects no mistake itself.** `markmot check` only reports it.
-* **It repairs little.** Apart from nested lists on MkDocs, a page that renders wrong still does
-  afterwards.
+* **It repairs little.** On MkDocs, it repairs nested lists and lists right under a paragraph.
+  Any other page that renders wrong still does afterwards.
 * **It does not run MkDocs.** It follows the rules of MkDocs, but only checks the result for GitHub,
   GitLab and CommonMark.
 * **It does not format code**, front matter, footnotes or definition lists.

@@ -1,0 +1,7 @@
+input.md:4:1: blank-line-missing: MkDocs shows this list as text, because it touches the paragraph above it; fix: put a blank line above it
+input.md:8:1: blank-line-missing: MkDocs shows this list as text, because it touches the paragraph above it; fix: put a blank line above it
+input.md:12:1: blank-line-missing: MkDocs shows this table as text, because it touches the paragraph above it; fix: put a blank line above it
+input.md:17:1: blank-line-missing: MkDocs shows this list as text, because it touches the paragraph above it; fix: put a blank line above it
+input.md:20:1: blank-line-missing: MkDocs shows this list as text, because it touches the paragraph above it; fix: put a blank line above it, or join it to the line above if it is no list
+input.md:23:3: blank-line-missing: MkDocs shows this list as text, because it touches the paragraph above it; fix: put a blank line above it
+input.md:29:5: blank-line-missing: MkDocs shows this list as text, because it touches the paragraph above it; fix: put a blank line above it

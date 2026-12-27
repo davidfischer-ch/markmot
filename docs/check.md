@@ -52,6 +52,9 @@ of the name in `enable`, in `disable` and in a comment.
 | `fence-nested`         | MD070 | on       | A code block inside another one closes it                   |
 | `comment-unclosed`     | MD086 | on       | A comment is never closed                                   |
 | `html-markdown`        | MD091 | on       | Markdown inside HTML is shown as typed                      |
+| `blank-line-missing`   |       | on       | MkDocs needs a blank line above a list or a table           |
+| `list-number`          |       | on       | A list starts at 2 or more, and MkDocs numbers it from 1    |
+| `marks-shown`          |       | on       | Marks such as `[!NOTE]` or `~~` are shown as text           |
 | `image-description`    | MD045 | on       | An image has no description                                 |
 | `emphasis-spaces`      | MD037 | on       | A space inside `**` or `__` stops the bold                  |
 | `merge-marks`          | MD092 | on       | The marks of a merge conflict are still in the page         |
@@ -85,6 +88,20 @@ that it runs once [its table](#checks-that-need-settings) is in your settings fi
 A page belongs to the site when it is in the folder that `docs_dir` names in `mkdocs.yml`, or in
 `docs` when `docs_dir` is not set. A `README.md` beside `mkdocs.yml` does not: markmot checks it as
 GitHub shows it.
+
+`blank-line-missing` and `list-number` run only on the pages of a MkDocs site. `marks-shown` reports
+marks that one side reads and the other does not:
+
+* On a page of a MkDocs site, it reports `> [!NOTE]`, `~~text~~`, `- [ ]`, `[^1]`, a list written
+  `1)`, a `\` at the end of a line, and a code block whose first line MkDocs does not read.
+  It reports a mark only when `mkdocs.yml` does not have the extension that reads it.
+* Elsewhere, it reports `!!! note` with its text indented, which GitHub and GitLab show as text.
+  It does this in a page at the root of a repository, and in a `README.md`. Any other page may
+  belong to a site whose settings are in another folder. So may a `README.md` in a folder named
+  `docs`, `doc`, `documentation`, `content` or `pages`: nothing is reported there either.
+
+These three checks report nothing on a site with an extension, a plugin or a hook that markmot does
+not know, because it may read these marks.
 
 markmot does not check that a link to a website works.
 

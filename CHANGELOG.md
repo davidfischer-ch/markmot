@@ -13,6 +13,14 @@ The first version.
 * It also reports a link to a missing file, a link to a heading that another page does not have, and
   an entry of a MkDocs menu whose page does not exist. It finds a table of contents with two entries
   for one heading, and an address with a letter that only looks like a Latin one.
+* Three checks find what GitHub and GitLab show and a MkDocs site does not:
+    * `blank-line-missing`: a list or a table has no blank line above it, and MkDocs shows it as
+      text.
+    * `list-number`: a list starts at 2 or more, and MkDocs numbers it from 1.
+    * `marks-shown`: marks such as `> [!NOTE]`, `~~text~~` or `- [ ]` are shown as text.
+      It also finds `!!! note` where only GitHub or GitLab shows the page.
+* On a MkDocs site, `html-markdown` also finds the Markdown after a blank line in `<details>` or
+  `<div>`.
 * Nine more checks are off by default:
     * `heading-punctuation`: a heading ends with a full stop, a comma or a colon.
     * `section-empty`: a section has no content.
@@ -37,9 +45,13 @@ The first version.
   and Zed.
 * A `[check]` table in the settings file turns checks on and off. A comment such as
   `<!-- markmot-ignore image-description -->` leaves a check out for the next block.
+* `markmot fmt` adds the blank line that MkDocs needs between a paragraph and the list right under
+  it.
 * Each page is compared before and after, as CommonMark, GitHub and GitLab read it.
   A block that would render differently stays as written, and the command gives its line.
-* Lists and nested blocks follow the rules of MkDocs. The Jinja tags of mkdocs-macros are kept.
+* Lists and nested blocks follow the rules of MkDocs. The settings of `mdx_truly_sane_lists` are
+  read. The boxes of `callouts`, such as `>? NOTE: a`, are kept. The Jinja tags of mkdocs-macros are
+  kept.
 * Three settings: `line-width`, `bullet` and `blank-lines-before-heading`.
 * The Rust library has four functions. `check` returns the mistakes of a text. `format` formats a
   text. `format_page` also gives the lines left as written. `compare` only compares two texts.

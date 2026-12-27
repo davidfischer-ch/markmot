@@ -1,0 +1,4 @@
+markdown_extensions:
+  - tables
+  - fenced_code
+  - attr_list

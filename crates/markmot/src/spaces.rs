@@ -254,6 +254,52 @@ impl Inline {
     }
 }
 
+/// Return whether a code span, math, a tag or a comment that `lines`, the text of a paragraph, open
+/// is not closed there: what is under them may be more of it.
+pub(crate) fn leaves_markup_open(lines: &[&str]) -> bool {
+    let characters: Vec<char> = lines.join("\n").chars().collect();
+    let follows = |start: usize, wanted: &str| {
+        let mut following = characters[start..].iter();
+        wanted
+            .chars()
+            .all(|wanted| following.next() == Some(&wanted))
+    };
+    let last_tag_end = characters.iter().rposition(|&character| character == '>');
+    let backticks = Backticks::new(&characters);
+    let mut math = Math::default();
+    let mut index = 0;
+    while index < characters.len() {
+        if let Some(end) = math.end(&characters, &backticks, index) {
+            index = end;
+            continue;
+        }
+        if ["$$", "\\(", "\\[", "\\begin{"]
+            .iter()
+            .any(|opening| follows(index, opening))
+        {
+            return true;
+        }
+        match characters[index] {
+            '\\' => index += 2,
+            '`' => match backticks.span_end(index) {
+                Some(end) => index = end,
+                None => return true,
+            },
+            '<' => {
+                let tag = characters
+                    .get(index + 1)
+                    .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!'));
+                if tag && last_tag_end.is_none_or(|end| end < index) {
+                    return true;
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    false
+}
+
 /// The delimiters of math in a paragraph, and which of them no later one closes.
 #[derive(Default)]
 struct Math {

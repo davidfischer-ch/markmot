@@ -34,8 +34,12 @@ tables. Use it if you write one sentence per line.
 ## Blank lines
 
 * Blocks are separated by one blank line.
-* If two blocks touch, markmot does not add a blank line between them. It could change what they
-  mean. Only headings are always given their blank lines.
+* A heading always gets its blank lines.
+* A list right under a paragraph gets a blank line above it. MkDocs then shows a list, and GitHub
+  and GitLab show the page as before. When this is not certain, the lines
+  [stay as written](exceptions.md#lists).
+* If two other blocks touch, markmot does not add a blank line between them. It could change what
+  they mean.
 * The page ends with a single line break. All line breaks take the form of the first one (LF or
   CRLF).
 

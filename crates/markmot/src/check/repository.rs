@@ -68,7 +68,7 @@ const DRAWINGS: [&str; 13] = [
 ];
 /// How the name of the settings of a site generator starts. Such a site has its own way to read an
 /// address.
-const GENERATORS: [&str; 24] = [
+const GENERATORS: [&str; 25] = [
     ".eleventy.",
     ".gitbook.",
     ".vitepress",
@@ -91,9 +91,12 @@ const GENERATORS: [&str; 24] = [
     "mint.json",
     "next.config.",
     "nuxt.config.",
+    "properdocs.y",
     "rspress.config.",
     "zensical.toml",
 ];
+/// The folders that hold the pages of a site, by their usual name.
+pub(super) const DOCS: [&str; 5] = ["content", "doc", "docs", "documentation", "pages"];
 /// The folders beside the one of the pages that may hold these settings.
 const SITES: [&str; 5] = ["docs-site", "site", "web", "website", "www"];
 
@@ -268,6 +271,7 @@ impl<F: Files> Repository<F> {
         findings(text, checks, flavor, |page, report| {
             folders::headings(page, path, report);
             files::check(page, path, self, report);
+            files::admonitions(page, path, self, report);
         })
     }
 
@@ -473,6 +477,20 @@ impl<F: Files> Repository<F> {
                         self.holds(above, site)
                             && joined(above, site).is_some_and(|site| self.holds_generator(&site))
                     }))
+        })
+    }
+
+    /// Return whether a folder beside the one of `folder`, or beside one above it, holds the
+    /// `mkdocs.yml` of a site, which may take in pages out of its own folder.
+    pub(super) fn has_site_beside(&mut self, folder: &str) -> bool {
+        upward(folder).any(|above| {
+            let mut names = SITES.iter().chain(&DOCS);
+            names.any(|name| {
+                self.holds(above, name)
+                    && joined(above, name).is_some_and(|beside| {
+                        SITE_FILES.iter().any(|file| self.holds(&beside, file))
+                    })
+            })
         })
     }
 

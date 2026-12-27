@@ -13,8 +13,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::flavor::{Containers, Flavor};
+use crate::flavor::{Containers, Flavor, Lists};
 use crate::jinja::{self, Rejected};
+use crate::joined::{is_list_to_part, is_marker_under_text};
 use crate::settings::{LineWidth, Settings};
 use crate::spaces::{Inline, Place};
 use crate::verify::Page;
@@ -32,7 +33,7 @@ pub(crate) static LIST_ITEM: LazyLock<Regex> = LazyLock::new(|| {
 static HARD_START: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\*\*[^*]+:\*\*( |$)").expect("a valid pattern"));
 /// A link definition's opening: its label, then a colon, the URL right after it or not.
-static LINK_DEFINITION: LazyLock<Regex> =
+pub(crate) static LINK_DEFINITION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^ {0,3}\[[^\]]+\]:").expect("a valid pattern"));
 /// The start of a raw HTML block: a comment, or a tag whose name is in the second group.
 static HTML_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
@@ -71,11 +72,11 @@ pub(crate) const BLOCK_TAGS: &[&str] = &[
 /// The block tags whose content is text, never markup: only their end tag closes them.
 const RAW_TEXT_TAGS: &[&str] = &["iframe", "script", "style", "textarea"];
 /// A setext heading's underline, as Python-Markdown reads one under a paragraph line.
-static SETEXT_UNDERLINE: LazyLock<Regex> =
+pub(crate) static SETEXT_UNDERLINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[=-]+ *$").expect("a valid pattern"));
 /// A thematic break, as Python-Markdown reads one: three `-`, `*` or `_` or more, up to two spaces
 /// apart.
-static THEMATIC_BREAK: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static THEMATIC_BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^ {0,3}(?:(?:- {0,2}){3,}|(?:\* {0,2}){3,}|(?:_ {0,2}){3,}) *$")
         .expect("a valid pattern")
 });
@@ -91,6 +92,17 @@ static KEY_VALUE_LINE: LazyLock<Regex> = LazyLock::new(|| {
 /// A line read alone: an alert's marker, a table of contents.
 static ALONE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:\[![A-Za-z]+\]|\[\[_TOC_\]\]|\[TOC\])$").expect("a valid pattern")
+});
+/// What opens a callout in a quote, as the extension `callouts` reads it: `NOTE:`.
+pub(crate) static CALLOUT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Z]{2,}:(?: |$)").expect("a valid pattern"));
+/// The mark that folds such a callout, after the `>` of a quote: `>? NOTE:`.
+static FOLDED_CALLOUT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^>[!?] ?[A-Z]{2,}:").expect("a valid pattern"));
+/// A fence whose options may have a backtick between their quotes, as `pymdownx.superfences` reads
+/// one: ```` ```sh title="Run `make`" ````. CommonMark reads a code span there.
+static FENCE_WITH_OPTIONS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^ *(`{3,})[^`"]*(?:="[^"]*"[^`"]*)+$"#).expect("a valid pattern")
 });
 /// What opens and closes a GitLab multi-line quote.
 static QUOTE_FENCE: LazyLock<Regex> =
@@ -215,6 +227,10 @@ enum Within {
 
 /// How a text is read and written.
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one answer for each question, each read alone"
+)]
 pub(crate) struct Options {
     /// What the user set.
     pub(crate) settings: Settings,
@@ -226,6 +242,16 @@ pub(crate) struct Options {
     depth: usize,
     /// How many of them are quotes of a list.
     listed: usize,
+    /// Whether the page is one of a MkDocs site.
+    on_site: bool,
+    /// Whether a list right under a line of text gets a blank line above it.
+    pub(crate) parts_lists: bool,
+    /// How the lists are read.
+    pub(crate) lists: Lists,
+    /// Whether a line of a quote may open a callout (`Flavor::callouts`).
+    callouts: bool,
+    /// Whether a line that is no heading touches the last one of the text, under it.
+    pub(crate) touched: bool,
 }
 
 impl Options {
@@ -237,6 +263,11 @@ impl Options {
             containers: flavor.containers,
             depth: 0,
             listed: 0,
+            on_site: flavor.site.is_some(),
+            parts_lists: true,
+            lists: flavor.lists,
+            callouts: flavor.callouts,
+            touched: false,
         }
     }
 
@@ -244,6 +275,26 @@ impl Options {
     fn nested(self) -> Self {
         Self {
             depth: self.depth + 1,
+            ..self
+        }
+    }
+
+    /// Return the options of a block that a line below has `touched`, or has not.
+    pub(crate) fn touched(self, touched: bool) -> Self {
+        Self { touched, ..self }
+    }
+
+    /// Return whether the paragraph that opens on `line` is a callout: outside a quote, a blank
+    /// line would part the list under it from its box.
+    pub(crate) fn opens_callout(self, line: &str) -> bool {
+        self.callouts && CALLOUT.is_match(line.trim_start())
+    }
+
+    /// Return the options of the body of an admonition. Outside a site, GitHub and GitLab show it
+    /// as a paragraph, where a blank line would turn the list under it into code.
+    fn in_admonition(self) -> Self {
+        Self {
+            parts_lists: self.parts_lists && self.on_site,
             ..self
         }
     }
@@ -280,9 +331,9 @@ pub(crate) struct Memo {
 }
 
 impl Memo {
-    /// Return the key of `block`: its source behind a letter for its kind, `None` for a block
-    /// written in no time.
-    fn key(block: &Block) -> Option<String> {
+    /// Return the key of `block`: its source behind a letter for its kind and whether a line below
+    /// has `touched` it, `None` for a block written in no time.
+    fn key(block: &Block, touched: bool) -> Option<String> {
         let (kind, lines) = match block {
             Block::List(lines) => ("l".to_owned(), lines),
             Block::Quote(lines) => ("q".to_owned(), lines),
@@ -295,12 +346,18 @@ impl Memo {
             | Block::Paragraph(_)
             | Block::Table(_) => return None,
         };
-        Some(format!("{kind}\n{}", lines.join("\n")))
+        Some(format!("{kind}{touched}\n{}", lines.join("\n")))
     }
 
-    /// Return the lines `write` makes of `block`, taken from an earlier call on the same block.
-    fn lines(&mut self, block: &Block, write: impl FnOnce() -> Vec<String>) -> Vec<String> {
-        let Some(key) = Self::key(block) else {
+    /// Return the lines `write` makes of `block`, `touched` or not by a line below, taken from an
+    /// earlier call on the same block.
+    fn lines(
+        &mut self,
+        block: &Block,
+        touched: bool,
+        write: impl FnOnce() -> Vec<String>,
+    ) -> Vec<String> {
+        let Some(key) = Self::key(block, touched) else {
             return write();
         };
         if let Some(text) = self.written.get(&key) {
@@ -396,19 +453,44 @@ fn write(
             output.extend(std::iter::repeat_n(String::new(), blanks));
         }
         starts.push(output.len());
+        let below = parsed.blocks.get(index + 1);
+        let options = options.touched(below.map_or(options.touched, |below| {
+            let touched = parsed.touches[index + 1] && !matches!(below, Block::Heading(..));
+            touched || opens_on_quote(block) && opens_on_quote(below)
+        }));
         let write = || write_block(block, width, within, options);
         output.extend(match &mut memo {
-            Some(memo) => memo.lines(block, write),
+            Some(memo) => memo.lines(block, options.touched, write),
             None => write(),
         });
     }
     (output, starts)
 }
 
+/// Return whether `block` starts with a quote. Python-Markdown reads two quotes as one, whatever
+/// the blank lines between them.
+fn opens_on_quote(block: &Block) -> bool {
+    match block {
+        Block::Quote(_) => true,
+        Block::Paragraph(lines) | Block::Opaque(lines) | Block::Held(lines) => {
+            lines[0].trim_start().starts_with('>')
+        }
+        Block::Heading(..)
+        | Block::Kept { .. }
+        | Block::Admonition { .. }
+        | Block::List(_)
+        | Block::Html(_)
+        | Block::Table(_) => false,
+    }
+}
+
 /// Return the lines of `block`, of a text `parse` read `within` another, prose filled to `width`.
 fn write_block(block: &Block, width: LineWidth, within: Within, options: Options) -> Vec<String> {
     let content = |lines: &[&str], width: LineWidth, within: Within| {
-        let options = options.nested();
+        let options = match within {
+            Within::Admonition => options.nested().in_admonition(),
+            Within::Page | Within::Quote | Within::Html => options.nested(),
+        };
         render(&parse(lines, options, within, &[]), width, within, options)
     };
     let inside = |other: Within| {
@@ -444,8 +526,16 @@ fn write_block(block: &Block, width: LineWidth, within: Within, options: Options
         }
         Block::Paragraph(lines) => paragraph(lines, "", "", width),
         Block::Quote(lines) => {
-            let width = width.behind(QUOTE_PREFIX.len());
-            let lines = content(lines, width, inside(Within::Quote));
+            let written = content(
+                lines,
+                width.behind(QUOTE_PREFIX.len()),
+                inside(Within::Quote),
+            );
+            let kept = options.callouts
+                && !callouts(lines.iter().copied())
+                    .eq(callouts(written.iter().map(String::as_str)));
+            let as_written = || lines.iter().map(|line| (*line).to_owned()).collect();
+            let lines: Vec<String> = if kept { as_written() } else { written };
             lines
                 .into_iter()
                 .map(|line| {
@@ -464,6 +554,11 @@ fn write_block(block: &Block, width: LineWidth, within: Within, options: Options
             html::format(lines, width, options.md_in_html, &markdown)
         }
     }
+}
+
+/// Return the lines among `lines`, the content of a quote, that open a callout: its kind.
+fn callouts<'a>(lines: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    lines.filter_map(|line| Some(CALLOUT.find(line)?.as_str().trim_end()))
 }
 
 /// Return the count of blank lines between the block at `index` of `parsed`, not the first, and the
@@ -495,6 +590,11 @@ fn blank_lines_above(parsed: &Parsed, index: usize, options: Options) -> usize {
     } else {
         1
     }
+}
+
+/// Return whether `line` is a heading written with `#`.
+pub(crate) fn is_heading(line: &str) -> bool {
+    HEADING.is_match(line)
 }
 
 /// Return whether `line` is a `#` or `##` heading.
@@ -581,7 +681,7 @@ fn keep_line_breaks(lines: &[&str], first: &str, rest: &str) -> Vec<String> {
 /// Return whether `line` of a paragraph stands as a logical line of its own, as a line a reader
 /// reads alone: an alert's marker (`[!NOTE]`), GitLab's `[[_TOC_]]` or `[TOC]`, or one holding only
 /// Jinja tags, after an item's marker.
-fn stands_alone(line: &str) -> bool {
+pub(crate) fn stands_alone(line: &str) -> bool {
     let line = line.trim_matches(wrap::is_break_space);
     ALONE.is_match(line) || jinja::holds_only_tags(line)
 }
@@ -622,6 +722,10 @@ fn is_label_url(line: &str, opening: bool) -> bool {
 
 /// Return the blocks of `lines`, read `within` a text, each run of `held` that a block opens on one
 /// block, kept as written.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one branch for each kind of block, in the order they are tried"
+)]
 fn parse<'a>(
     lines: &[&'a str],
     options: Options,
@@ -648,6 +752,8 @@ fn parse<'a>(
     }
     let comments = comments_end(lines);
     let containers = container_ends(lines);
+    // The index of the last list right under a line of text, which gets a blank line above it.
+    let mut under_text = None;
     while index < lines.len() {
         let line = lines[index];
         if is_blank(line) {
@@ -655,7 +761,8 @@ fn parse<'a>(
             continue;
         }
         let start = index;
-        touches.push(start > 0 && !is_blank(lines[start - 1]));
+        let touching = start > 0 && !is_blank(lines[start - 1]);
+        touches.push(touching && (under_text != Some(start) || held_at(start).is_some()));
         starts.push(start);
         if let Some(range) = held_at(start) {
             index = range.end;
@@ -664,7 +771,7 @@ fn parse<'a>(
             index = run_end(lines, index + 1, jinja::is_kept);
             blocks.push(Block::Kept {
                 lines: lines[start..index].to_vec(),
-                above: start > 0 && !is_blank(lines[start - 1]),
+                above: touching,
                 below: lines.get(index).is_some_and(|line| !is_blank(line)),
             });
         } else if QUOTE_FENCE.is_match(line) || line.trim() == MATH_FENCE {
@@ -679,6 +786,9 @@ fn parse<'a>(
         } else if let Some(marker) = fence_opener(line) {
             index = fence_end(lines, index, marker);
             // One never closed holds the blank lines it ends on.
+            blocks.push(Block::Opaque(lines[start..index].to_vec()));
+        } else if let Some(end) = code_with_options_end(lines, start) {
+            index = end;
             blocks.push(Block::Opaque(lines[start..index].to_vec()));
         } else if let Some(end) = container_end(lines, start, &containers) {
             let block = Block::Opaque(trim_trailing_blank(&lines[start..end]));
@@ -699,7 +809,12 @@ fn parse<'a>(
                 blocks.push(Block::Opaque(lines[start..index].to_vec()));
                 continue;
             }
-            blocks.push(Block::List(lines[start..index].to_vec()));
+            let list = lines[start..index].to_vec();
+            blocks.push(if underlines_item(lines, start, index) {
+                Block::Opaque(list)
+            } else {
+                Block::List(list)
+            });
             index = push_indented(
                 &mut blocks,
                 &mut touches,
@@ -716,6 +831,10 @@ fn parse<'a>(
             let (block, end) = text_block(lines, start, options);
             index = end;
             blocks.push(block);
+            under_text = lines
+                .get(end)
+                .is_some_and(|line| is_marker_under_text(line))
+                .then_some(end);
             // A marker under a line of text opens a list to CommonMark.
             if lines[start + 1..end]
                 .iter()
@@ -760,10 +879,21 @@ fn push_indented<'a>(
 /// it.
 fn text_block<'a>(lines: &[&'a str], start: usize, options: Options) -> (Block<'a>, usize) {
     let mut end = start + 1;
-    while end < lines.len()
-        && !ends_paragraph(lines[end - 1], lines[end])
-        && !HTML_TO_BLANK.is_match(lines[end])
-    {
+    // Whether a marker may still open a list: only the first one under the text does. A text that
+    // touches the block above it may be more of that block.
+    let apart = start == 0 || is_blank(lines[start - 1]) || is_heading(lines[start - 1]);
+    let mut parts_lists = options.parts_lists && apart && !options.opens_callout(lines[start]);
+    while end < lines.len() && !HTML_TO_BLANK.is_match(lines[end]) {
+        if is_marker_under_text(lines[end]) {
+            let below = lines[end..].iter().map(|line| Some(*line));
+            let below = below.chain(options.touched.then_some(None));
+            if parts_lists && is_list_to_part(&lines[start..end], below) {
+                break;
+            }
+            parts_lists = false;
+        } else if interrupts_paragraph(lines[end]) {
+            break;
+        }
         end += 1;
     }
     // An end tag, or a tag Python-Markdown reads as text, runs the block on to a blank line.
@@ -1213,6 +1343,9 @@ fn quote<'a>(lines: &[&'a str], options: Options) -> Option<Block<'a>> {
         .iter()
         .any(|line| line.starts_with(' ') && line.trim_start().starts_with('>'))
         || lines.iter().any(|line| line.starts_with(">\t"))
+        || lines
+            .iter()
+            .any(|line| FOLDED_CALLOUT.is_match(line) || options.callouts && CALLOUT.is_match(line))
     {
         return None;
     }
@@ -1325,24 +1458,6 @@ pub(crate) fn interrupts_paragraph(line: &str) -> bool {
         || (opens_list(line) && leading_spaces(line) < 4)
         || html_block_tag(line).is_some()
         || breaks_after_text(line)
-}
-
-/// Return whether `line` ends the paragraph whose line above it is `previous`, as
-/// `interrupts_paragraph` reads it, but for a list marker: Python-Markdown reads it as text of the
-/// paragraph, and it opens a list only under a line that `introduces_list`.
-fn ends_paragraph(previous: &str, line: &str) -> bool {
-    if opens_list(line) && leading_spaces(line) < 4 && !breaks_after_text(line) {
-        return introduces_list(previous);
-    }
-    interrupts_paragraph(line)
-}
-
-/// Return whether a line of text introduces a list written right under it: it ends on `:`, before
-/// any closing emphasis (`**Steps:**`).
-pub(crate) fn introduces_list(line: &str) -> bool {
-    line.trim_end_matches(wrap::is_break_space)
-        .trim_end_matches(['*', '_'])
-        .ends_with(':')
 }
 
 /// Return whether `line` is a thematic break under a line of text, where a line of `-` alone
@@ -1480,7 +1595,7 @@ pub(crate) fn opens_list(line: &str) -> bool {
 /// A line opening inside a code span a line above it opened is that span's text: the fill joins the
 /// span back into one word.
 pub(crate) fn is_verbatim_paragraph(lines: &[&str]) -> bool {
-    if Inline::of(lines).spaces_show {
+    if Inline::of(lines).spaces_show || holds_code_block(lines) {
         return true;
     }
     let in_span = wrap::lines_opening_in_code_span(lines);
@@ -1496,6 +1611,7 @@ pub(crate) fn is_verbatim_paragraph(lines: &[&str]) -> bool {
                 || line.ends_with("  ")
                 || line.ends_with('\\')
                 || LINK_DEFINITION.is_match(trimmed)
+                || FENCE_WITH_OPTIONS.is_match(trimmed)
                 || wrap::ABBREVIATION.is_match(trimmed)
                 || wrap::SNIPPET_LINE.is_match(trimmed)
                 || SETEXT_UNDERLINE.is_match(trimmed)
@@ -1519,6 +1635,41 @@ pub(crate) fn fence_end(lines: &[&str], start: usize, marker: &str) -> usize {
         .iter()
         .position(|line| closes_fence(line, marker))
         .map_or(lines.len(), |offset| start + offset + 2)
+}
+
+/// Return whether a line of a paragraph opens a fence and one below closes it: four spaces in, text
+/// to CommonMark, and code to `pymdownx.superfences`.
+fn holds_code_block(lines: &[&str]) -> bool {
+    let fence = |(index, line): (usize, &&str)| Some((index, opening_fence(line)?.to_owned()));
+    lines
+        .iter()
+        .enumerate()
+        .find_map(fence)
+        .is_some_and(|(index, marker)| {
+            lines[index + 1..]
+                .iter()
+                .any(|line| closes_fence(line, &marker))
+        })
+}
+
+/// Return whether a line of `-` or `=` underlines an item of the list `lines[start..end]`, or its
+/// last one from right under it: Python-Markdown reads a heading in an item of one line under a
+/// blank one.
+fn underlines_item(lines: &[&str], start: usize, end: usize) -> bool {
+    (start + 1..lines.len().min(end + 1)).any(|index| {
+        SETEXT_UNDERLINE.is_match(lines[index].trim_start())
+            && LIST_ITEM.is_match(lines[index - 1])
+            && leading_spaces(lines[index]) == leading_spaces(lines[index - 1])
+            && (index == start + 1 || is_blank(lines[index - 2]))
+    })
+}
+
+/// Return the index past the code block that opens at `start` on a `FENCE_WITH_OPTIONS`, `None`
+/// without such a fence or when it never closes.
+fn code_with_options_end(lines: &[&str], start: usize) -> Option<usize> {
+    let marker = FENCE_WITH_OPTIONS.captures(lines[start])?.get(1)?;
+    let end = fence_end(lines, start, marker.as_str());
+    closes_fence(lines[end - 1], marker.as_str()).then_some(end)
 }
 
 /// Return the marker a line opens a fence with, at any indentation, as CommonMark reads an opener:
@@ -1601,7 +1752,7 @@ fn opaque_end(lines: &[&str], start: usize, comments: usize) -> usize {
 
 /// Return whether the raw HTML block `lines[start..end]` ends before the end of the text, or on its
 /// last line with the end tag of its element.
-fn html_closes(lines: &[&str], start: usize, end: usize) -> bool {
+pub(crate) fn html_closes(lines: &[&str], start: usize, end: usize) -> bool {
     let Some(name) = html_block_tag(lines[start]) else {
         return true;
     };

@@ -16,11 +16,12 @@ use regex::Regex;
 
 use crate::blocks::{
     LIST_ITEM, Options, breaks_after_text, closes_fence, fence_end, format_quote, html_block_tag,
-    indentation, interrupts_paragraph, introduces_list, is_blank, is_container_line,
-    is_description, is_lone_tag, is_plain_paragraph, is_verbatim_paragraph, leading_spaces,
-    leaves_spaced, opening_fence, opens_admonition, opens_list, paragraph,
+    indentation, interrupts_paragraph, is_blank, is_container_line, is_description, is_lone_tag,
+    is_plain_paragraph, is_verbatim_paragraph, leading_spaces, leaves_spaced, opening_fence,
+    opens_admonition, opens_list, paragraph,
 };
 use crate::jinja::is_continued;
+use crate::joined::{introduces_list, is_list_to_part};
 use crate::outgrows;
 use crate::settings::{Bullet, LineWidth};
 use crate::verify::Page;
@@ -81,12 +82,19 @@ struct Item<'a> {
     nested: Vec<Nested<'a>>,
     /// The blank lines right above its marker.
     blanks_before: usize,
+    /// The index of its first line in the list.
+    line: usize,
 }
 
 impl Item<'_> {
+    /// Return whether the item is an unordered one.
+    fn is_bulleted(&self) -> bool {
+        matches!(self.marker.as_str(), "*" | "-" | "+")
+    }
+
     /// Return whether the item is an unordered one opened by another marker than `bullet`.
     fn takes_bullet(&self, bullet: Bullet) -> bool {
-        matches!(self.marker.as_str(), "*" | "-" | "+") && self.marker != bullet.as_str()
+        self.is_bulleted() && self.marker != bullet.as_str()
     }
 
     /// Return whether `marker`, opening a line right under the item's text and deeper than the
@@ -474,28 +482,17 @@ struct Layout {
 }
 
 impl Layout {
-    /// Return the layout of a list kept at its own indentation, or at four spaces a level when it
-    /// holds no nested block, its blocks where they are.
-    fn kept(items: &[Item]) -> Self {
-        // Python-Markdown nests an item four spaces past its parent's marker: a list indented
-        // otherwise keeps its indentation, which reads the same.
-        let keep_indent = items
-            .iter()
-            .any(|item| !item.nested.is_empty() || item.indent != 4 * item.depth);
+    /// Return the layout of a list kept at its own indentation, its blocks where they are. Those
+    /// `placed` are filled where the site nests at four spaces.
+    fn kept(items: &[Item], nests_at_four: bool) -> Self {
         Self {
-            indents: items
-                .iter()
-                .map(|item| {
-                    if keep_indent {
-                        item.indent
-                    } else {
-                        4 * item.depth
-                    }
-                })
-                .collect(),
+            indents: items.iter().map(|item| item.indent).collect(),
             blocks: items
                 .iter()
-                .map(|item| item.nested.iter().map(|block| (0, block.placed)).collect())
+                .map(|item| {
+                    let placed = |block: &Nested| (0, block.placed && nests_at_four);
+                    item.nested.iter().map(placed).collect()
+                })
                 .collect(),
         }
     }
@@ -613,6 +610,55 @@ type Quotes = HashMap<(usize, usize, usize), Option<Vec<String>>>;
 /// then, and at last with its own bullets; and kept as written when none reads the same. A block
 /// holding a line inside a Jinja tag spanning lines never moves, the tag's text with it.
 pub(crate) fn format(lines: &[&str], width: LineWidth, options: Options) -> Vec<String> {
+    let parted = part_lists(lines, options);
+    format_parted(parted.as_deref().unwrap_or(lines), width, options)
+}
+
+/// Return the lines of a list with a blank line above each list right under a paragraph nested in
+/// an item, where Python-Markdown reads more of that paragraph: `None` when there is none, or when
+/// the list would read otherwise to CommonMark, GitHub or GitLab, a blank line making it loose.
+fn part_lists<'a>(lines: &[&'a str], options: Options) -> Option<Vec<&'a str>> {
+    if !options.parts_lists || !options.lists.nest_at_four || is_set_by_tabs(lines) {
+        return None;
+    }
+    let items = parse(lines);
+    let under_paragraph = |pair: &[Item]| {
+        let [above, item] = pair else {
+            return None;
+        };
+        let block = above.nested.last()?;
+        let below = lines[item.line..].iter().map(|line| {
+            let outside = !is_blank(line) && leading_spaces(line) < block.indent;
+            (!outside).then(|| line.get(block.indent..).unwrap_or_default())
+        });
+        let below = below.chain(options.touched.then_some(None));
+        let parts = item.blanks_before == 0
+            && item.indent == block.indent
+            && block.placed
+            && (block.blanks_before > 0 || above.nested.len() == 1)
+            && is_plain_paragraph(&block.lines)
+            && !options.opens_callout(block.lines[0])
+            && is_list_to_part(&block.lines, below);
+        parts.then_some(item.line)
+    };
+    let places: Vec<usize> = items.windows(2).filter_map(under_paragraph).collect();
+    if places.is_empty() {
+        return None;
+    }
+    let mut parted = Vec::with_capacity(lines.len() + places.len());
+    let mut start = 0;
+    for place in places {
+        parted.extend(&lines[start..place]);
+        parted.push("");
+        start = place;
+    }
+    parted.extend(&lines[start..]);
+    let read = |lines: &[&str]| Page::of(lines.join("\n") + "\n", None, options.containers);
+    read(lines).reads_as(&read(&parted)).then_some(parted)
+}
+
+/// Return the lines `format` returns, the lists of `lines` parted from the paragraphs above them.
+fn format_parted(lines: &[&str], width: LineWidth, options: Options) -> Vec<String> {
     let as_written = || lines.iter().map(|line| (*line).to_owned()).collect();
     if is_set_by_tabs(lines) {
         return as_written();
@@ -623,10 +669,15 @@ pub(crate) fn format(lines: &[&str], width: LineWidth, options: Options) -> Vec<
     // So does a marker right under the text of an item whose marker stands alone; and a list
     // holding such an item, which Python-Markdown reads as a paragraph, markers and all. A list
     // holding what `runs_over_blocks` reads, or an item CommonMark alone reads as code, is kept
-    // too.
+    // too. With `sane_lists`, a bullet right under a numbered item is text as well.
     let kept_whole = items
         .iter()
         .any(|item| item.opening != Opening::Text || item.runs_over_blocks())
+        || items.windows(2).any(|pair| {
+            pair[1].blanks_before == 0
+                && pair[0].indent == pair[1].indent
+                && pair[0].is_bulleted() != pair[1].is_bulleted()
+        })
         || items.iter().enumerate().any(|(index, item)| {
             index > 0
                 && item.blanks_before == 0
@@ -644,10 +695,14 @@ pub(crate) fn format(lines: &[&str], width: LineWidth, options: Options) -> Vec<
         let text = output.join("\n") + "\n";
         text == original || !outgrows(text.len(), original.len()) && before.reads_as(&read(text))
     };
-    let nested = Layout::nested(&items);
-    let kept = Layout::kept(&items);
-    let tight = tightened(&items);
+    let nested = Layout::nested(&items).filter(|_| options.lists.nest_at_four);
+    let kept = Layout::kept(&items, options.lists.nest_at_four);
     let loose = vec![false; items.len()];
+    let tight = if options.lists.part_at_blanks {
+        loose.clone()
+    } else {
+        tightened(&items)
+    };
     let set = options.settings.bullet;
     let mut layouts = vec![
         (nested.as_ref(), &tight),
@@ -697,9 +752,8 @@ fn holds_two_lists(items: &[Item]) -> bool {
         let [above, item] = pair else {
             return false;
         };
-        let unordered = |item: &Item| matches!(item.marker.as_str(), "*" | "-" | "+");
-        unordered(above)
-            && unordered(item)
+        above.is_bulleted()
+            && item.is_bulleted()
             && above.marker != item.marker
             && (above.parent, above.indent) == (item.parent, item.indent)
             && above.nested.is_empty()
@@ -763,6 +817,9 @@ fn write(
                 continue;
             }
             if placed && block.lines[0].trim_start().starts_with('>') {
+                let blanks = item.nested.get(position + 1).map(|next| next.blanks_before);
+                let blanks = blanks.or(items.get(index + 1).map(|next| next.blanks_before));
+                let options = options.touched(blanks.map_or(options.touched, |blanks| blanks == 0));
                 let quote = quotes
                     .entry((index, position, column.len()))
                     .or_insert_with(|| {
@@ -900,6 +957,7 @@ fn parse<'a>(lines: &[&'a str]) -> Vec<Item<'a>> {
                 },
                 nested: Vec::new(),
                 blanks_before: usize::from(blank),
+                line: index,
             });
             in_nested = false;
         } else if !items.is_empty() {

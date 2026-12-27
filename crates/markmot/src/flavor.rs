@@ -5,12 +5,14 @@ use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 
 use files::SiteFiles;
+pub(crate) use marks::{Fences, Marks};
 
 use crate::jinja::{Delimiters, Dialect, UnreadJinja};
 use crate::refusal::panic_message;
 use crate::yaml::{self, Node};
 
 mod files;
+mod marks;
 
 /// The key of a `mkdocs.yml` naming the file it inherits from.
 const INHERIT: &str = "INHERIT";
@@ -85,8 +87,49 @@ pub(crate) struct Site {
     pub(crate) defines_elsewhere: bool,
     /// Whether the site sets how `toc` makes an anchor of a heading.
     pub(crate) own_anchors: bool,
+    /// The marks it reads, `None` when an extension markmot does not know may read them.
+    marks: Option<Marks>,
     /// Where its pages are, and which files its build may make.
     pub(crate) files: SiteFiles,
+}
+
+impl Site {
+    /// Return the marks the site reads, `None` when an extension, a plugin or a hook that markmot
+    /// does not know may read them.
+    pub(crate) fn marks(&self) -> Option<Marks> {
+        self.marks.filter(|_| !self.files.makes_pages())
+    }
+}
+
+/// How a site reads its lists, which the extension `mdx_truly_sane_lists` can change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lists {
+    /// Whether four spaces nest a list or a block in an item.
+    pub(crate) nest_at_four: bool,
+    /// Whether a blank line between two items parts their list.
+    pub(crate) part_at_blanks: bool,
+}
+
+impl Default for Lists {
+    fn default() -> Self {
+        Self {
+            nest_at_four: true,
+            part_at_blanks: false,
+        }
+    }
+}
+
+impl Lists {
+    /// Return how the extension reads them with `settings`. By default, it nests at two spaces and
+    /// parts the lists.
+    fn truly_sane(settings: &Node) -> Self {
+        let indent = option(settings, "nested_indent");
+        let sane = option(settings, "truly_sane").and_then(Node::as_boolean);
+        Self {
+            nest_at_four: matches!(indent, Some(Node::Number(number)) if number == "4"),
+            part_at_blanks: sane != Some(false),
+        }
+    }
 }
 
 /// How a project's site reads its pages: the Jinja of mkdocs-macros, `md_in_html` and the
@@ -111,11 +154,18 @@ pub struct Flavor {
     pub(crate) md_in_html: bool,
     /// The containers its extensions enable.
     pub(crate) containers: Containers,
+    /// How its lists are read.
+    pub(crate) lists: Lists,
+    /// Whether a line of a quote that starts with capitals and a colon opens a callout, as the
+    /// extension `callouts` reads `> NOTE: a`. This cannot be told for a page of no site.
+    pub(crate) callouts: bool,
     /// The MkDocs site the page is part of, `None` for a page of no site.
     pub(crate) site: Option<Site>,
     /// The files of a site that may insert the page in one of its own: the page is then beside that
     /// site, not in it.
     included_by: Option<SiteFiles>,
+    /// Whether a plugin or a hook of the site the page is beside may make a page of it.
+    may_be_copied: bool,
 }
 
 impl Default for Flavor {
@@ -126,8 +176,11 @@ impl Default for Flavor {
             jinja: Some(Dialect::default()),
             md_in_html: true,
             containers: Containers::ALL,
+            lists: Lists::default(),
+            callouts: true,
             site: None,
             included_by: None,
+            may_be_copied: false,
         }
         .unread_jinja(UnreadJinja::Text)
     }
@@ -141,8 +194,11 @@ impl Flavor {
             jinja: None,
             md_in_html: false,
             containers: Containers::NONE,
+            lists: Lists::default(),
+            callouts: true,
             site: None,
             included_by: None,
+            may_be_copied: false,
         }
     }
 
@@ -185,6 +241,8 @@ impl Flavor {
     #[must_use]
     pub fn outside_site(mut self) -> Self {
         let files = self.site.take().map(|site| site.files);
+        self.callouts = true;
+        self.may_be_copied |= files.as_ref().is_some_and(SiteFiles::makes_pages);
         self.included_by = files.filter(|files| files.includes).or(self.included_by);
         self
     }
@@ -193,6 +251,11 @@ impl Flavor {
     /// the root of the repository.
     pub(crate) fn included_from(&self) -> Option<String> {
         self.included_by.as_ref()?.docs()
+    }
+
+    /// Return whether a site beside the page may show it, inside one of its own or as one of them.
+    pub(crate) fn may_be_on_a_site(&self) -> bool {
+        self.included_by.is_some() || self.may_be_copied
     }
 
     /// Return the flavor of a site whose `mkdocs.yml` is in `folder`, a path from the root of the
@@ -342,6 +405,10 @@ impl SiteConfig {
                 .iter()
                 .any(|(name, settings)| wanted.contains(name) && !is_disabled(settings))
         };
+        let truly_sane = extensions
+            .iter()
+            .find(|(name, _)| *name == "mdx_truly_sane_lists")
+            .map(|(_, settings)| *settings);
         Ok(Flavor {
             jinja: macros
                 .map(|(_, config)| Dialect::from_config(config))
@@ -358,6 +425,8 @@ impl SiteConfig {
                 details: listed(&["pymdownx.details"]),
                 tabbed: listed(&["pymdownx.tabbed"]),
             },
+            lists: truly_sane.map_or_else(Lists::default, Lists::truly_sane),
+            callouts: listed(&["callouts"]),
             site: Some(Site {
                 magiclink: listed(&["pymdownx.magiclink"]),
                 defines_elsewhere: runs(&["autorefs", "mkdocstrings"])
@@ -365,11 +434,19 @@ impl SiteConfig {
                 own_anchors: ["slugify", "separator"]
                     .iter()
                     .any(|key| sets(&["toc", "markdown.extensions.toc"], key)),
+                marks: Marks::of(&self.document),
                 files: SiteFiles::of(&self.document, self.docs_dir()),
             }),
             included_by: None,
+            may_be_copied: false,
         })
     }
+}
+
+/// Return the value of `key` in the `settings` of an extension, `None` when it has none or when it
+/// cannot be told.
+fn option<'a>(settings: &'a Node, key: &'static str) -> Option<&'a Node> {
+    value(value(settings, key).ok()?.get(key)?, key).ok()
 }
 
 /// Return `child` over `parent`: two mappings merged key by key, any other pair as `child`; a child

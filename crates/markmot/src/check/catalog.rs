@@ -115,6 +115,12 @@ pub(super) enum Id {
     CommentUnclosed,
     /// Markdown in raw HTML.
     HtmlMarkdown,
+    /// A list or a table that touches the block above it, on MkDocs.
+    BlankLineMissing,
+    /// A list that MkDocs numbers from 1.
+    ListNumber,
+    /// Marks shown as text.
+    MarksShown,
     /// An image without a description.
     ImageDescription,
     /// Emphasis with a space inside its markers.
@@ -173,7 +179,7 @@ impl Id {
 }
 
 /// The count of checks.
-pub(super) const COUNT: usize = 43;
+pub(super) const COUNT: usize = 46;
 
 /// Every check, in the order `markmot explain` lists them.
 pub static CHECKS: &[Check] = &TABLE;
@@ -432,11 +438,58 @@ static TABLE: [Check; COUNT] = [
         summary: "Markdown inside HTML is shown as typed",
         reason: "Markdown is not read inside an HTML block: the page shows the ** or the \
                  brackets. A blank line after the opening tag starts Markdown again on GitHub and \
-                 GitLab. MkDocs needs the attribute markdown on the tag, and the extension \
-                 md_in_html.",
+                 GitLab. MkDocs reads the Markdown up to the end tag only with the attribute \
+                 markdown on the tag, and the extension md_in_html.",
         settings: None,
         bad: "<div>\nThe boat leaves at **nine**.\n</div>\n",
         good: "<div markdown>\n\nThe boat leaves at **nine**.\n\n</div>\n",
+    },
+    Check {
+        id: Id::BlankLineMissing,
+        name: "blank-line-missing",
+        code: None,
+        by_default: ByDefault::On,
+        summary: "MkDocs needs a blank line above a list or a table",
+        reason: "GitHub and GitLab read a list right under a paragraph. MkDocs reads more of the \
+                 paragraph, and shows the dashes in its text. markmot fmt adds the blank line \
+                 above a list of two items or more, or of one item after a colon. It never adds \
+                 one above a table, nor under a code block. Only the pages of a MkDocs site are \
+                 checked.",
+        settings: None,
+        bad: "The boat stops here\n- at the mill\n- at the castle\n",
+        good: "The boat stops here\n\n- at the mill\n- at the castle\n",
+    },
+    Check {
+        id: Id::ListNumber,
+        name: "list-number",
+        code: None,
+        by_default: ByDefault::On,
+        summary: "A list starts at 2 or more, and MkDocs numbers it from 1",
+        reason: "A block that is not indented ends the list above it. GitHub and GitLab start the \
+                 next list at the number the page writes, and MkDocs starts it at 1 again. A \
+                 paragraph indented by four spaces is part of the item, and there is one list. \
+                 The extension sane_lists keeps the numbers of all the lists. Only the pages of a \
+                 MkDocs site are checked, and not those of a site with sane_lists, \
+                 pymdownx.fancylists or mdx_truly_sane_lists.",
+        settings: None,
+        bad: "1. Buy a ticket.\n\nThe boat leaves at nine.\n\n2. Wait at the harbour.\n",
+        good: "1. Buy a ticket.\n\n    The boat leaves at nine.\n\n2. Wait at the harbour.\n",
+    },
+    Check {
+        id: Id::MarksShown,
+        name: "marks-shown",
+        code: None,
+        by_default: ByDefault::On,
+        summary: "Marks such as `[!NOTE]` or `~~` are shown as text",
+        reason: "MkDocs reads these marks only with an extension: > [!NOTE], ~~text~~, - [ ], \
+                 [^1], 1), a \\ at the end of a line and some code blocks. Nothing is reported \
+                 when mkdocs.yml has the extension, nor when it has an extension, a plugin or a \
+                 hook that markmot does not know. GitHub and GitLab do not read !!! note. It is \
+                 reported in the pages at the root of a repository, and in a README, but not in \
+                 a folder named docs, doc, documentation, content or pages.",
+        settings: None,
+        bad: "> [!NOTE]\n> The boat leaves at nine.\n",
+        good: "> **Note:** The boat leaves at nine.\n",
     },
     Check {
         id: Id::ImageDescription,

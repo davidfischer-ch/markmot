@@ -1,0 +1,4 @@
+markdown_extensions:
+  - tables
+  - pymdownx.superfences
+  - mdx_breakless_lists

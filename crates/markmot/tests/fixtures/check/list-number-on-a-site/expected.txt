@@ -1,0 +1,4 @@
+input.md:7:1: list-number: this list starts at 2, and MkDocs numbers it from 1; fix: indent by four spaces what is between it and item 1, or add sane_lists to markdown_extensions in mkdocs.yml
+input.md:13:1: list-number: this list starts at 3, and MkDocs numbers it from 1; fix: add sane_lists to markdown_extensions in mkdocs.yml
+input.md:19:1: list-number: this list starts at 7, and MkDocs numbers it from 1; fix: add sane_lists to markdown_extensions in mkdocs.yml
+input.md:27:1: list-number: this list starts at 1986, and MkDocs numbers it from 1; fix: add sane_lists to markdown_extensions in mkdocs.yml, or write 1986\. if it is no list

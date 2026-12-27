@@ -1,0 +1,10 @@
+markdown_extensions:
+  - pymdownx.escapeall:
+      hardbreak: true
+  - pymdownx.extra
+  - pymdownx.fancylists
+  - pymdownx.quotes:
+      callouts: true
+  - pymdownx.superfences
+  - pymdownx.tasklist
+  - pymdownx.tilde

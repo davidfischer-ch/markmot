@@ -1,0 +1,3 @@
+site_name: Boats
+markdown_extensions:
+  - callouts

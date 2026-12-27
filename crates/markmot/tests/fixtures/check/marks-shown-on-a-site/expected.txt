@@ -1,0 +1,11 @@
+input.md:3:3: marks-shown: MkDocs shows [!NOTE] as text; fix: add pymdownx.quotes, with callouts: true, to markdown_extensions in mkdocs.yml
+input.md:4:15: marks-shown: MkDocs shows ~~ as text; fix: add pymdownx.tilde to markdown_extensions in mkdocs.yml, or write <del> and </del>
+input.md:4:28: marks-shown: MkDocs does not read the footnote [^1]; fix: add footnotes to markdown_extensions in mkdocs.yml
+input.md:6:3: marks-shown: MkDocs shows [ ] as text; fix: add pymdownx.tasklist to markdown_extensions in mkdocs.yml
+input.md:11:1: marks-shown: MkDocs shows 1) as text; fix: write a full stop in place of the ) after each number, or add pymdownx.fancylists to markdown_extensions in mkdocs.yml
+input.md:14:9: marks-shown: MkDocs shows the \ at the end of the line as text; fix: write two spaces in its place
+input.md:17:1: marks-shown: MkDocs shows this code block as text, because it does not read ```rust,ignore; fix: write only the language after the fence: ```rust
+input.md:21:1: marks-shown: MkDocs shows this code block as text, because it does not read ```python title="boat.py"; fix: add pymdownx.superfences to markdown_extensions in mkdocs.yml
+input.md:27:5: marks-shown: MkDocs shows this code block as text, because its fence is not at the start of the line; fix: add pymdownx.superfences to markdown_extensions in mkdocs.yml
+input.md:33:3: marks-shown: MkDocs shows ~~ as text; fix: add pymdownx.tilde to markdown_extensions in mkdocs.yml, or write <del> and </del>
+input.md:35:1: marks-shown: MkDocs shows this code block as text, because it does not read ```python tab="Boat"; fix: write only the language after the fence: ```python

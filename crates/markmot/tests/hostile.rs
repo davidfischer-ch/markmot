@@ -30,6 +30,7 @@ const PIECES: &[&str] = &[
     "<!-- markmot-ignore one-title -->\n", "<<<<<<< a\n", ">>>>>>> b\n", "** a **", "\u{fffd}", "\0",
     "\r", "```sh\n", "| a |\n", "<a href=\"b\">", "</a>", "<code>", "</code>", "Ã©", "\u{1a}",
     "\u{200b}", "\u{200d}", "\u{ad}", "Word", "[here](a)", "* [a](#a)\n* [b](#b)\n* [c](#c)\n",
+    "```sh a\n", "1) ", "2. ", "[!NOTE]\n", "~~", "\\\n", "<details>\n", "</details>\n",
     "漢字", "\"", "’", "[a]:", "**a**", "<u>", "::: a.b", "İ", "\u{301}",
     "<?a ", "?>", "<![CDATA[", "]]>", "[//]: # (a)\n", "<!-- omit in toc -->\n",
     "<!-- markmot-ignore definition-unused -->\n",
@@ -427,6 +428,22 @@ fn a_long_list_of_random_items_ends_quickly() {
 }
 
 #[test]
+fn many_lists_under_text_end_quickly() {
+    for (block, count) in [
+        ("a\n- b\n- c\n\n", 20_000),
+        ("a\n- b\n", 40_000),
+        ("a\n- b\n  c\n+ d\n", 20_000),
+        ("a `b\n- c\n- d\n", 20_000),
+        ("* a\n\n    b\n    - c\n    - d\n\n", 10_000),
+        ("> a\n> - b\n> - c\n\n", 10_000),
+    ] {
+        ends_quickly(block, block.repeat(count));
+    }
+    let under = format!("a\n- b\n{}", "  c\n".repeat(60_000));
+    ends_quickly("one item of many lines", under);
+}
+
+#[test]
 fn comments_never_closed_end_quickly() {
     ends_quickly("comments", "<!-- a\n\n".repeat(60_000));
     ends_quickly(
@@ -478,11 +495,13 @@ fn lists_and_quotes_nested_in_turn_end_quickly() {
     survives("lists and quotes", lines.join("\n") + "\n");
 }
 
-/// Check that the checks alone read `text` within a few seconds.
+/// Check that the checks alone read `text` within a few seconds, off a site and on one.
 fn is_checked_quickly(name: &str, text: String) {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
+        let site = Flavor::from_mkdocs("plugins: []\n").unwrap();
         let _ = check(&text, &every_check(), &Flavor::default());
+        let _ = check(&text, &every_check(), &site);
         // The test has failed already when nobody receives.
         let _ = sender.send(());
     });
@@ -567,6 +586,20 @@ fn a_page_of_one_block_many_times_is_checked_quickly() {
         "<!-- [a] -->\n\n    [a]\n\n",
         "**word\nword**\n\n",
         "<!--[a]",
+        "a\n- b\n- c\n\n",
+        "a\n- b\n",
+        "a\n- b\n    - c\n    - d\n\n",
+        "1. a\n\nb\n\n2. c\n\n",
+        "3. a\n\n<!-- -->\n\n",
+        "> [!NOTE]\n> ~~a~~\n\n",
+        "- [ ] a\n\nb[^a]\n\n",
+        "1) a\n2) b\n\nc\\\nd\n\n",
+        "```sh a=b c\nd\n```\n",
+        "```sh a=\"b\" c\n",
+        "a\n```sh\nb\n```\n- c\n",
+        "<div>\n\n- a\n\n</div>\n\n",
+        "<div>\n\n- a\n\n",
+        "!!! note\n    a\n\n",
     ] {
         is_checked_quickly(block, block.repeat(REPEATS));
     }

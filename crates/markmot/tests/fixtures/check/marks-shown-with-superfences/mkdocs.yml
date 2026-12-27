@@ -1,0 +1,4 @@
+markdown_extensions:
+  - pymdownx.quotes
+  - pymdownx.superfences
+  - nl2br

@@ -1,5 +1,6 @@
 See [the tides]:
-  - low
+
+* low
 
 [the tides]:https://example.org/tides
 [the moon]:https://example.org/moon

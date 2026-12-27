@@ -1,0 +1,8 @@
+input.md:1:3: marks-shown: MkDocs shows [!NOTE] as text; fix: add pymdownx.quotes, with callouts: true, to markdown_extensions in mkdocs.yml
+input.md:4:1: marks-shown: MkDocs shows this code block as text, because it does not read ```rust,ignore; fix: write only the language after the fence: ```rust
+input.md:8:1: marks-shown: MkDocs shows this code block as text, because it does not read ```sh boat.sh; fix: write only the language after the fence: ```sh
+input.md:12:1: marks-shown: MkDocs shows this code block as text, because it does not read ```sh title=boat.sh; fix: write only the language after the fence: ```sh
+input.md:16:1: marks-shown: MkDocs shows this code block as text, because it does not read ```sh name="boat.sh"; fix: write only the language after the fence: ```sh
+input.md:20:9: marks-shown: MkDocs shows the \ at the end of the line as text; fix: delete it, because nl2br already breaks the line
+input.md:23:1: marks-shown: MkDocs shows this code block as text, because it does not read ```python linenums; fix: write only the language after the fence: ```python
+input.md:27:1: marks-shown: MkDocs shows this code block as text, because it does not read ```python hl_lines="a"; fix: write only the language after the fence: ```python

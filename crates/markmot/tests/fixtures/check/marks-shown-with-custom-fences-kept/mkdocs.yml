@@ -1,0 +1,6 @@
+markdown_extensions:
+  - pymdownx.superfences:
+      custom_fences:
+        - name: boat
+          class: boat
+          format: !!python/name:pymdownx.superfences.fence_div_format

@@ -11,8 +11,9 @@ use super::Report;
 use super::anchors::decoded;
 use super::catalog::Id;
 use super::page::{Link, LinkKind, Page};
-use super::repository::{Closest, Files, Look, Repository, is_plain};
+use super::repository::{Closest, DOCS, Files, Look, Repository, is_plain};
 use super::{folders, look_alike};
+use crate::blocks::{ADMONITION, indentation, is_blank};
 use crate::flavor::Site;
 use crate::paths::{inside, is_page, joined, parts, split, upward};
 
@@ -412,6 +413,69 @@ pub(super) fn check<F: Files>(
             }
             Found::Unknown => {}
         }
+    }
+}
+
+/// The alerts of GitHub and GitLab.
+const ALERTS: [&str; 5] = ["CAUTION", "IMPORTANT", "NOTE", "TIP", "WARNING"];
+
+/// Check that `page`, at `path` in `around`, has no admonition of MkDocs when only GitHub or GitLab
+/// shows it: it is a README, or a page at the root of the repository. Any other page may be one of
+/// a site whose settings are elsewhere.
+pub(super) fn admonitions<F: Files>(
+    page: &Page,
+    path: &str,
+    around: &mut Repository<F>,
+    report: &mut Report,
+) {
+    let source = &page.source;
+    let found: Vec<usize> = source
+        .lines
+        .windows(2)
+        .filter(|pair| {
+            let line = &page.visible[pair[0].clone()];
+            let below = &source.text[pair[1].clone()];
+            line.starts_with("!!!")
+                && ADMONITION.is_match(line)
+                && !is_blank(below)
+                && indentation(below) >= 4
+        })
+        .map(|pair| pair[0].start)
+        .collect();
+    let flavor = page.flavor;
+    if found.is_empty()
+        || flavor.site.is_some()
+        || flavor.may_be_on_a_site()
+        || is_elsewhere(path)
+        || page.is_template()
+    {
+        return;
+    }
+    let origin = Origin::of(page, path, around);
+    let known = match origin.shown_by {
+        ShownBy::Readme => !parts(origin.folder).any(|name| DOCS.contains(&name)),
+        ShownBy::Forge => origin.folder.is_empty(),
+        ShownBy::Site | ShownBy::Generator => false,
+    };
+    if !known || around.has_site_beside(split(path).0) {
+        return;
+    }
+    for offset in found {
+        let title = page.source.text[offset..].lines().next().unwrap_or("");
+        let kind = title.trim_start_matches('!').split_whitespace().next();
+        let kind = kind.unwrap_or("");
+        let alert = kind.to_uppercase();
+        let known = ALERTS.contains(&alert.as_str());
+        report.add(
+            Id::MarksShown,
+            offset,
+            format!("GitHub and GitLab show !!! {kind} as text"),
+            format!(
+                "write > [!{}] in its place, and start each line of its text with > and a space in \
+                 place of the four spaces, the blank lines too",
+                if known { &alert } else { "NOTE" }
+            ),
+        );
     }
 }
 

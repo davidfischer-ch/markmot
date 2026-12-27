@@ -9,7 +9,7 @@ use super::catalog::Id;
 use super::page::{Code, Page, markup};
 use super::source::{HIDDEN, into_text, overwrite};
 use super::{Report, Spot};
-use crate::blocks::{html_block_end, html_block_tag, indentation, is_blank, is_table_separator};
+use crate::blocks::{indentation, is_blank, is_table_separator};
 use crate::table::Pipes;
 use crate::{blocks, html, table};
 
@@ -28,7 +28,7 @@ const SHOWING_FENCES: [&str; 11] = [
     "txt",
 ];
 /// Markdown in a line of raw HTML: bold, a link or an image, inline code, a heading, a fence.
-static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"\*\*[^\s*](?:[^*]*[^\s*])?\*\*|!?\[[^\[\]]*\]\([^()\s]*[./:#][^()\s]*\)|`[^`]+`|^\s*#{1,6} +\S|^\s*```",
     )
@@ -176,53 +176,39 @@ fn comments(page: &Page, report: &mut Report) {
     }
 }
 
-/// Check that no raw HTML holds Markdown: the first one of each block is reported.
+/// Check that no raw HTML holds Markdown, on GitHub and GitLab: the first one of each block is
+/// reported. Those of a MkDocs site are checked in `mkdocs`.
 fn raw_html(page: &Page, report: &mut Report) {
-    let flavor = page.flavor;
+    if page.flavor.site.is_some() {
+        return;
+    }
     for block in &page.html {
         let html = &page.source.text[block.clone()];
-        if html.starts_with("<!--") || (flavor.md_in_html && html::names_markdown(html)) {
+        if html.starts_with("<!--") || (page.flavor.md_in_html && html::names_markdown(html)) {
             continue;
-        }
-        let mut read = html.len();
-        if flavor.site.is_some() {
-            // Python-Markdown reads Markdown past the end tag of the element, and around an element
-            // that is no block.
-            let lines: Vec<&str> = html.split('\n').collect();
-            if html_block_tag(lines[0]).is_none() {
-                continue;
-            }
-            let end = html_block_end(&lines, 0, 0).map_or(lines.len(), |(end, _)| end);
-            read = lines[..end].iter().map(|line| line.len() + 1).sum();
         }
         let mut bytes = html.as_bytes().to_vec();
         for range in markup(html) {
             overwrite(&mut bytes, range, HIDDEN);
         }
         let shown = into_text(bytes);
-        let mut start = 0;
+        let mut start = block.start;
         for line in shown.split('\n') {
-            if start >= read {
-                break;
-            }
             if let Some(found) = MARKDOWN.find(line) {
                 let indent = found.as_str().len() - found.as_str().trim_start().len();
-                let fix = match (flavor.site.is_some(), flavor.md_in_html) {
-                    (true, true) => "add the attribute markdown to the tag, such as <div markdown>",
-                    (true, false) => {
-                        "write it in HTML, or enable md_in_html in mkdocs.yml and add the \
-                         attribute markdown to the tag, such as <div markdown>"
-                    }
-                    (false, _) => {
-                        "put a blank line above it and one below it, or write it in HTML, such as \
-                         <strong> for **"
-                    }
+                let typed = page.source.text[start..].trim_start_matches([' ', '>']);
+                // A tag before the Markdown on its line, or four spaces, would hide it again.
+                let place = if typed.starts_with('<') || indentation(line) >= 4 {
+                    "put it at the start of a line of its own, with a blank line above it and one \
+                     below it"
+                } else {
+                    "put a blank line above this text and one below it"
                 };
                 report.add(
                     Id::HtmlMarkdown,
-                    block.start + start + found.start() + indent,
+                    start + found.start() + indent,
                     "this Markdown is inside an HTML block and is shown as typed",
-                    fix,
+                    format!("{place}, or write it in HTML, such as <strong> for **"),
                 );
                 break;
             }

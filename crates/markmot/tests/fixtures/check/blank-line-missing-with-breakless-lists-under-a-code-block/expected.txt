@@ -1,0 +1,1 @@
+input.md:12:1: blank-line-missing: MkDocs shows this table as text, because it touches the code block above it; fix: put a blank line above it

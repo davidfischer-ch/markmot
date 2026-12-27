@@ -45,6 +45,7 @@ mod flavor;
 mod gitignore;
 mod html;
 mod jinja;
+mod joined;
 mod list;
 mod paths;
 mod refusal;

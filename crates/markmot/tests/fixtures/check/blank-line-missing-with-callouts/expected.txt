@@ -1,0 +1,2 @@
+input.md:2:3: blank-line-missing: MkDocs shows this list as text, because it touches the paragraph above it; fix: put a blank line above it
+input.md:6:3: blank-line-missing: MkDocs shows this list as text, because it touches the paragraph above it; fix: put a blank line above it
