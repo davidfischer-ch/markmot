@@ -39,8 +39,11 @@ describe('a page', () => {
 
   it('is formatted as `markmot fmt` does, with the settings of the folder', async () => {
     const { document } = await openPage('format.md', UNFORMATTED)
-    await vscode.commands.executeCommand('editor.action.formatDocument')
-    assert.equal(document.getText(), format(UNFORMATTED))
+    // Several tries: a window that has just opened may give the command to another editor.
+    await until(async () => {
+      await vscode.commands.executeCommand('editor.action.formatDocument')
+      assert.equal(document.getText(), format(UNFORMATTED))
+    })
     assert.match(document.getText(), /^- the tent\n {4}- its pegs$/m)
   })
 
