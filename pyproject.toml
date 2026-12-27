@@ -4,8 +4,8 @@ build-backend = 'maturin'
 
 [project]
 name = 'markmot'
-description = 'A Markdown formatter that does not change how your pages render'
-keywords = ['commonmark', 'formatter', 'markdown', 'mkdocs']
+description = 'A Markdown formatter made for AI agents, for pages read on GitHub, GitLab and MkDocs'
+keywords = ['agents', 'commonmark', 'formatter', 'markdown', 'mkdocs']
 license = 'MIT OR Apache-2.0'
 license-files = ['LICENSE-APACHE', 'LICENSE-MIT', 'LICENSE-THIRD-PARTY.txt']
 readme = 'README.md'

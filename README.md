@@ -2,31 +2,27 @@
 
 <img src="https://raw.githubusercontent.com/davidfischer-ch/markmot/main/docs/images/logo.svg" alt="A marmot holding a page with a nested list" width="180">
 
-markmot formats Markdown files without changing how they render on GitHub and GitLab.
-It also writes lists the way MkDocs needs them, and repairs those that MkDocs shows as text.
+**markmot formats the Markdown that AI agents write, and tells them what is left to correct.**
+What your pages show on GitHub, GitLab and MkDocs does not change, except for the lists that MkDocs
+shows wrong: markmot repairs them.
 
-It also finds mistakes, such as a code block that is never closed.
-
-markmot compares each page before and after formatting. If a block would render differently, markmot
-leaves that block as written and warns you.
+You can also run it yourself, in your editor, before a commit or in a pipeline.
 
 
-## Why
+## What an agent gets
 
-Many Markdown pages look right on GitHub and wrong on MkDocs. This one does:
+An agent such as Claude Code writes this page:
 
 ```markdown
 Pack the car:
-
 - the tent
   - its pegs
 - the stove
+
+![](car.png)
 ```
 
-MkDocs shows three items at the same level: the tent, its pegs, the stove. It only nests a list
-indented by four spaces.
-
-`markmot fmt` writes:
+markmot runs right after the edit, and formats the page:
 
 ```markdown
 Pack the car:
@@ -34,32 +30,55 @@ Pack the car:
 * the tent
     * its pegs
 * the stove
+
+![](car.png)
 ```
 
-Now "its pegs" is under "the tent" everywhere.
+The agent then reads what is left to correct, and corrects it:
 
-MkDocs also needs a blank line above a list. Without it, the list is shown as text: "Pack the car: -
-the tent - the stove". `markmot fmt` adds that line.
+```text
+Correct the mistakes in the text you have just written, and leave the others:
+/home/me/site/docs/trip.md:7:1: image-description: the image has no description; fix: write between the brackets what it shows
+```
+
+[Run markmot automatically] has the settings to copy for Claude Code, Codex, Cursor, Gemini CLI and
+opencode.
 
 
-## Strengths
+## Made for agents
 
-* **Nested lists suit GitHub, GitLab and MkDocs.** markmot indents each level by four spaces, which
-  all three understand.
-* **A list under a paragraph is a list on MkDocs too.** markmot adds the blank line it needs.
-* **A line break made with two spaces stays.** markmot keeps the two spaces, which GitHub, GitLab
-  and MkDocs all understand.
+* **Each mistake comes with its fix.** The agent reads where the mistake is, what is wrong and how
+  to correct it.
+* **A page is not broken behind your back.** markmot compares what GitHub and GitLab show before and
+  after. If a block would look different, it leaves that block as written and warns you.
+* **No false alarm, as far as possible.** An agent would try to correct a mistake that is not one.
+  markmot reports a mistake only when it is certain. When nothing is wrong, the agent reads nothing.
+* **Formatting is idempotent.** Formatting a page again changes nothing. Once your pages are
+  formatted, an agent can edit one ten times, and your diff only shows its real changes.
+* **It is fast, and it is one program.** `markmot fmt --check` reads the 185 pages that document
+  MkDocs, Material for MkDocs and uv in 0.4 s on a laptop. There is no plugin to install.
+
+
+## For GitHub, GitLab and MkDocs
+
+The page of the example looks right on GitHub and wrong on MkDocs, for two reasons:
+
+* MkDocs needs a blank line above a list. Without it, the list is shown as text: "Pack the car: -
+  the tent - its pegs - the stove".
+* MkDocs only nests a list indented by four spaces. With two, "its pegs" is at the same level as
+  "the tent".
+
+After `markmot fmt`, the list is right on all three.
+
+markmot keeps what these sites need:
+
+* **A line break made with two spaces stays.** All three understand it.
 * **Link definitions stay where you wrote them.** A line such as `[map]: https://example.org` does
   not move.
 * **Jinja tags stay out of your lists** if your site uses mkdocs-macros. An `{% endif %}` right
   after a list is still after the list.
 * **Unusual blocks are safe.** markmot leaves footnotes, definition lists and anything it is unsure
   of as you wrote them, and formats the rest of the page.
-* **One difficult page does not stop the others.** markmot reports it and goes on.
-* **Once is enough.** Formatting a page again changes nothing.
-* **It is fast.** `markmot fmt --check` reads the 185 pages that document MkDocs, Material for
-  MkDocs and uv in 0.3 s on a laptop.
-* **It is one program**, with no plugin to install. You can also call it from Python and Rust.
 
 
 ## Install
@@ -123,12 +142,10 @@ You can also give a setting on the command line: `markmot fmt --line-width 80 do
 
 ## Run it automatically
 
-An AI agent's pages can be formatted as it writes them. After each edit, its tool runs
-`markmot hook`. The page is formatted, and the agent reads the mistakes that are left, to correct
-them. In Cursor and opencode, the page is only formatted.
+After each edit of an AI agent, its tool runs `markmot hook`. The page is formatted, and the agent
+reads the mistakes that are left. In Cursor and opencode, the page is only formatted.
 
-[Run markmot automatically] has the settings to copy for Claude Code, Codex, Cursor, Gemini CLI and
-opencode, and for pre-commit, GitHub Actions and GitLab CI.
+[Run markmot automatically] also has the settings for pre-commit, GitHub Actions and GitLab CI.
 
 
 ## Use it in your editor
@@ -201,8 +218,9 @@ In plain CommonMark, which has no tables, the spaces inside a table change.
 * **[rumdl](https://rumdl.dev/)** is written in Rust and checks your pages against more rules than
   markmot does. It has an extension for VS Code. Some of its fixes change how a page renders.
 
-Choose markmot if your pages are read on GitHub or GitLab as well as on MkDocs, or if you use
-mkdocs-macros.
+Choose markmot if AI agents write your pages, or if your pages are read on MkDocs as well as on
+GitHub or GitLab. Choose rumdl if you want as many rules as possible, and mdformat if you need its
+plugins.
 
 
 ## Contributing

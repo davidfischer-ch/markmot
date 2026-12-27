@@ -1,6 +1,6 @@
 [package]
 name = "markmot"
-description = "A Markdown formatter that does not change how your pages render"
+description = "A Markdown formatter made for AI agents, for pages read on GitHub, GitLab and MkDocs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 publish.workspace = true
 readme = "README.md"
-keywords = ["markdown", "formatter", "commonmark", "mkdocs"]
+keywords = ["markdown", "formatter", "agents", "commonmark", "mkdocs"]
 categories = ["command-line-utilities", "development-tools", "text-processing"]
 include = ["/src/**/*.rs", "/LICENSE-*", "/README.md"]
 

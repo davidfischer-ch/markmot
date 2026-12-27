@@ -1,7 +1,7 @@
 # The site https://davidfischer-ch.github.io/markmot/, published by .github/workflows/site.yml.
 site_name: markmot
 site_url: https://davidfischer-ch.github.io/markmot/
-site_description: A Markdown formatter whose lists render the same on GitHub, GitLab and MkDocs.
+site_description: A Markdown formatter made for AI agents, for pages read on GitHub, GitLab and MkDocs.
 repo_url: https://github.com/davidfischer-ch/markmot
 repo_name: davidfischer-ch/markmot
 
