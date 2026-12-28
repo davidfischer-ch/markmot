@@ -14,6 +14,8 @@ pip install markmot
 
 This installs the command `markmot` too.
 
+On Alpine Linux and on Windows on ARM, `pip` compiles markmot, and needs Rust 1.97 or later.
+
 
 ## Format a text
 

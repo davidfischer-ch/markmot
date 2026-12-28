@@ -2,9 +2,9 @@
 
 <img src="https://raw.githubusercontent.com/davidfischer-ch/markmot/main/docs/images/logo.svg" alt="A marmot holding a page with a nested list" width="180">
 
-**markmot formats the Markdown that AI agents write, and tells them what is left to correct.**
-What your pages show on GitHub, GitLab and MkDocs does not change, except for the lists that MkDocs
-shows wrong: markmot repairs them.
+**markmot formats the Markdown that AI agents write, and reports what is left to correct.**
+What your pages show on GitHub, GitLab and MkDocs does not change, except for two kinds of lists.
+markmot repairs the lists that MkDocs shows wrong, and removes the blank lines between short items.
 
 You can also run it yourself, in your editor, before a commit or in a pipeline.
 
@@ -72,7 +72,7 @@ After `markmot fmt`, the list is right on all three.
 
 markmot keeps what these sites need:
 
-* **A line break made with two spaces stays.** All three understand it.
+* **A line break made with two spaces stays.** It works on all three.
 * **Link definitions stay where you wrote them.** A line such as `[map]: https://example.org` does
   not move.
 * **Jinja tags stay out of your lists** if your site uses mkdocs-macros. An `{% endif %}` right
@@ -88,6 +88,9 @@ uv tool install --python 3.14 markmot   # ready to run, with uv
 pip install markmot                     # ready to run, with Python 3.14 or later
 cargo install --locked markmot          # built on your computer, with Rust 1.97 or later
 ```
+
+The first two lines are ready to run on Linux and macOS, and on Windows with an x64 processor.
+On Alpine Linux and on Windows on ARM, they compile markmot, and need Rust 1.97 or later.
 
 The extension for VS Code contains markmot: [Editors] explains how to install it.
 

@@ -60,8 +60,9 @@ pip install --require-hashes -r requirements.docs.txt
 mkdocs serve
 ```
 
-Before you send a change, run `mkdocs build --strict`: it stops at a broken link.
-In `README.md`, link to the pages of the site, because crates.io and PyPI also show that file.
+Before you send a change, run `mkdocs build --strict`. It stops at a broken link between two pages
+of `docs/`, but does not check the links that start with `https://`. In `README.md`, link to the
+pages of the site, because crates.io and PyPI also show that file.
 
 
 ## The VS Code extension
@@ -88,14 +89,21 @@ The crate and the extension have the same version. For the extension, run
 `npm version <version> --no-git-tag-version`.
 
 
-## Publish the extension
+## Publish a version
 
-A tag such as `0.1.0` publishes the extension to the Visual Studio Marketplace, with
-`.github/workflows/release.yml`. These have to exist before the first tag:
+A tag such as `0.1.0` starts `.github/workflows/release.yml`. It publishes the Python package to
+PyPI, the crate to crates.io, and the extension to the Visual Studio Marketplace.
+A version on PyPI or crates.io is there for good: you can only hide it from new installations.
 
+These have to exist before the first tag:
+
+* On PyPI, a [trusted publisher] for the repository, the workflow `release.yml` and the environment
+  `pypi`.
+* On crates.io, a token that can publish the crate. It is the secret `CARGO_REGISTRY_TOKEN` of the
+  environment `crates-io` on GitHub.
 * On the Marketplace, the publisher `davidfischer-ch`, with a [Trusted Publishing policy].
   The policy names the repository, the workflow `release.yml` and the environment `marketplace`.
-* On GitHub, the environment `marketplace`, limited to the tags `[0-9]*`.
+* On GitHub, the environments `pypi`, `crates-io` and `marketplace`, limited to the tags `[0-9]*`.
 
 The workflow can also publish to [Open VSX](https://open-vsx.org/), where VSCodium finds its
 extensions. This is off until these exist:
@@ -121,7 +129,7 @@ Each test case is a folder in `crates/markmot/tests/fixtures/<kind>/`. Its name 
 2. Make your change, then run the tests again. They also try the page with other settings, and check
    that a second run changes nothing.
 3. Describe the change in `docs/style.md` or `docs/exceptions.md`, and in the changelog, under
-   "Unreleased".
+   "Unreleased". Add this heading at the top if it is not there.
 
 A case of `markmot check` is a folder in `crates/markmot/tests/fixtures/check/`:
 
@@ -152,3 +160,4 @@ By contributing, you agree that your work is published under both MIT and Apache
 
 [Open VSX]: https://github.com/eclipse/openvsx/wiki/Publishing-Extensions
 [Trusted Publishing policy]: https://code.visualstudio.com/api/working-with-extensions/publishing-extension
+[trusted publisher]: https://docs.pypi.org/trusted-publishers/
