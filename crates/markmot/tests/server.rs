@@ -284,10 +284,14 @@ impl Editor {
     }
 }
 
+/// The server ends with its input, and then writes which lines have run, for the coverage.
 /// A test that fails leaves no server behind.
 impl Drop for Editor {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        drop(self.input.take());
+        if thread::panicking() {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
