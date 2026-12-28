@@ -84,6 +84,15 @@ jobs:
           rust-toolchain: 1.100.1
           command: sdist
           args: --out dist
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: pipx install uv==0.14.0
+      - name: Compile it, and format a line with it
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+        run: |
+          uv venv --quiet --python 3.14 .venv-sdist
+          uv pip install --quiet --python .venv-sdist dist/*.tar.gz
+          printf -- '- a\n' | .venv-sdist/bin/markmot fmt - | grep -qxF '* a'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: sdist

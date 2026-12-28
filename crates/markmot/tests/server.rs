@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
 
@@ -277,9 +277,20 @@ impl Editor {
         actions.as_array().unwrap().clone()
     }
 
-    /// Close the input of the server and return its exit code.
+    /// Close the input of the server and return its exit code. The test fails if the server does not
+    /// end.
     fn end(&mut self) -> Option<i32> {
         drop(self.input.take());
+        loop {
+            match self.messages.recv_timeout(PATIENCE) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.child.kill().unwrap();
+                    panic!("the server still runs {PATIENCE:?} after the end of its input");
+                }
+            }
+        }
         self.child.wait().unwrap().code()
     }
 }
@@ -288,11 +299,12 @@ impl Editor {
 /// A test that fails leaves no server behind.
 impl Drop for Editor {
     fn drop(&mut self) {
-        drop(self.input.take());
         if thread::panicking() {
             let _ = self.child.kill();
+            let _ = self.child.wait();
+        } else {
+            self.end();
         }
-        let _ = self.child.wait();
     }
 }
 
