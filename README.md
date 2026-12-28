@@ -84,9 +84,9 @@ markmot keeps what these sites need:
 ## Install
 
 ```sh
-uv tool install markmot          # ready to run, with uv
-pip install markmot              # ready to run, with Python 3.14 or later
-cargo install --locked markmot   # built on your computer, with Rust 1.97 or later
+uv tool install --python 3.14 markmot   # ready to run, with uv
+pip install markmot                     # ready to run, with Python 3.14 or later
+cargo install --locked markmot          # built on your computer, with Rust 1.97 or later
 ```
 
 The extension for VS Code contains markmot: [Editors] explains how to install it.
