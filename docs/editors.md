@@ -136,11 +136,12 @@ inside it is not used.
 
 You need VS Code 1.91 or later. You do not have to install markmot: it is in the extension.
 
-Install [markmot](https://marketplace.visualstudio.com/items?itemName=davidfischer-ch.markmot) from
-the Marketplace:
+The extension is not on the Marketplace yet.
+[Contributing](https://github.com/davidfischer-ch/markmot/blob/main/CONTRIBUTING.md#the-vs-code-extension)
+explains how to build it. Then run this in `editors/vscode`, with the name of the file you built:
 
 ```sh
-code --install-extension davidfischer-ch.markmot
+code --install-extension markmot-linux-x64.vsix
 ```
 
 To format each page when you save it, add this to your `settings.json`:

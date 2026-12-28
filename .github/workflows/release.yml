@@ -223,10 +223,10 @@ jobs:
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
-  # A version of PyPI or crates.io is for good: both wait for the Marketplace, which can still fail.
+  # A version of PyPI or crates.io is for good: both wait for every package to be built and tested.
   pypi:
     if: github.event_name == 'push'
-    needs: marketplace
+    needs: [ci, version, wheel, sdist, vscode]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -241,7 +241,7 @@ jobs:
 
   crates-io:
     if: github.event_name == 'push'
-    needs: marketplace
+    needs: [ci, version, wheel, sdist, vscode]
     runs-on: ubuntu-latest
     environment: crates-io
     steps:
